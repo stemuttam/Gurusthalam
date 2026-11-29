@@ -1,4 +1,3 @@
-
 import {
   useEffect,
   useId,
@@ -32,34 +31,45 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
 
+function isElementVisible(element: HTMLElement): boolean {
+  if (
+    element.hasAttribute('disabled') ||
+    element.getAttribute('aria-disabled') === 'true' ||
+    element.getAttribute('aria-hidden') === 'true' ||
+    element.closest('[hidden], [inert]')
+  ) {
+    return false;
+  }
+
+  const computedStyle = window.getComputedStyle(element);
+
+  if (
+    computedStyle.display === 'none' ||
+    computedStyle.visibility === 'hidden' ||
+    computedStyle.visibility === 'collapse'
+  ) {
+    return false;
+  }
+
+  return element.getClientRects().length > 0;
+}
+
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(
     container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-  ).filter((element) => {
-    if (
-      element.hasAttribute('disabled') ||
-      element.getAttribute('aria-disabled') === 'true' ||
-      element.getAttribute('aria-hidden') === 'true'
-    ) {
-      return false;
-    }
+  ).filter(isElementVisible);
+}
 
-    if (element.closest('[hidden], [inert]')) {
-      return false;
-    }
+function focusInitialElement(container: HTMLElement): void {
+  const explicitAutofocus = container.querySelector<HTMLElement>('[autofocus]');
 
-    const computedStyle = window.getComputedStyle(element);
+  if (explicitAutofocus && isElementVisible(explicitAutofocus)) {
+    explicitAutofocus.focus();
+    return;
+  }
 
-    if (
-      computedStyle.display === 'none' ||
-      computedStyle.visibility === 'hidden' ||
-      computedStyle.visibility === 'collapse'
-    ) {
-      return false;
-    }
-
-    return element.getClientRects().length > 0;
-  });
+  const focusableElements = getFocusableElements(container);
+  (focusableElements[0] ?? container).focus();
 }
 
 export function Dialog({
@@ -77,8 +87,14 @@ export function Dialog({
 }: DialogProps) {
   const titleId = useId();
   const descriptionId = useId();
+
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  // Keep the latest callback without restarting the modal lifecycle
+  // whenever a parent creates a new callback function.
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
 
   useEffect(() => {
     if (!open) {
@@ -96,11 +112,10 @@ export function Dialog({
     const dialog = dialogRef.current;
 
     if (dialog) {
-      const focusableElements = getFocusableElements(dialog);
-      (focusableElements[0] ?? dialog).focus();
+      focusInitialElement(dialog);
     }
 
-    function handleKeyDown(event: KeyboardEvent) {
+    function handleKeyDown(event: KeyboardEvent): void {
       const currentDialog = dialogRef.current;
 
       if (!currentDialog) {
@@ -110,7 +125,7 @@ export function Dialog({
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        onOpenChange(false);
+        onOpenChangeRef.current(false);
         return;
       }
 
@@ -141,7 +156,10 @@ export function Dialog({
       ) {
         event.preventDefault();
         last.focus();
-      } else if (
+        return;
+      }
+
+      if (
         !event.shiftKey &&
         (activeElement === last || !currentDialog.contains(activeElement))
       ) {
@@ -150,17 +168,18 @@ export function Dialog({
       }
     }
 
-    function handleFocusIn(event: FocusEvent) {
+    function handleFocusIn(event: FocusEvent): void {
       const currentDialog = dialogRef.current;
 
       if (
-        currentDialog &&
-        event.target instanceof Node &&
-        !currentDialog.contains(event.target)
+        !currentDialog ||
+        !(event.target instanceof Node) ||
+        currentDialog.contains(event.target)
       ) {
-        const focusableElements = getFocusableElements(currentDialog);
-        (focusableElements[0] ?? currentDialog).focus();
+        return;
       }
+
+      focusInitialElement(currentDialog);
     }
 
     document.addEventListener('keydown', handleKeyDown);
@@ -180,15 +199,13 @@ export function Dialog({
 
       previousFocusRef.current = null;
     };
-  }, [open, onOpenChange]);
+  }, [open]);
 
   if (!open || typeof document === 'undefined') {
     return null;
   }
 
-  const classes = ['gt-dialog', className ?? '']
-    .filter(Boolean)
-    .join(' ');
+  const classes = ['gt-dialog', className ?? ''].filter(Boolean).join(' ');
 
   return createPortal(
     <div
@@ -201,11 +218,8 @@ export function Dialog({
           return;
         }
 
-        if (
-          closeOnOverlayClick &&
-          event.target === event.currentTarget
-        ) {
-          onOpenChange(false);
+        if (closeOnOverlayClick && event.target === event.currentTarget) {
+          onOpenChangeRef.current(false);
         }
       }}
     >
@@ -226,10 +240,7 @@ export function Dialog({
             </h2>
 
             {description ? (
-              <p
-                id={descriptionId}
-                className="gt-dialog__description"
-              >
+              <p id={descriptionId} className="gt-dialog__description">
                 {description}
               </p>
             ) : null}
@@ -240,7 +251,7 @@ export function Dialog({
               type="button"
               className="gt-dialog__close"
               aria-label={closeLabel}
-              onClick={() => onOpenChange(false)}
+              onClick={() => onOpenChangeRef.current(false)}
             >
               <span aria-hidden="true">×</span>
             </button>

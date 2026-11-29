@@ -287,4 +287,115 @@ describe('Popover', () => {
 
     expect(document.body.style.overflow).toBe('auto');
   });
+
+  it('moves focus to the first focusable element when opened', () => {
+    renderPopover();
+
+    const trigger = screen.getByRole('button', {
+      name: 'Open details',
+    });
+
+    fireEvent.click(trigger);
+
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Popover action' }),
+    );
+  });
+
+  it('focuses the dialog content when it has no focusable descendants', () => {
+    render(
+      <Popover defaultOpen>
+        <PopoverTrigger>Open details</PopoverTrigger>
+        <PopoverContent>
+          <p>Read-only information</p>
+        </PopoverContent>
+      </Popover>,
+    );
+
+    expect(document.activeElement).toBe(screen.getByRole('dialog'));
+  });
+
+  it('restores focus to the previously focused element when closed', () => {
+    renderPopover();
+
+    const trigger = screen.getByRole('button', {
+      name: 'Open details',
+    });
+
+    trigger.focus();
+    fireEvent.click(trigger);
+
+    const action = screen.getByRole('button', {
+      name: 'Popover action',
+    });
+
+    expect(document.activeElement).toBe(action);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('does not restart focus management when the callback identity changes', () => {
+    const firstCallback = vi.fn();
+    const secondCallback = vi.fn();
+
+    const { rerender } = render(
+      <Popover defaultOpen onOpenChange={firstCallback}>
+        <PopoverTrigger>Open details</PopoverTrigger>
+        <PopoverContent>
+          <button type="button">Popover action</button>
+        </PopoverContent>
+      </Popover>,
+    );
+
+    const action = screen.getByRole('button', {
+      name: 'Popover action',
+    });
+
+    expect(document.activeElement).toBe(action);
+
+    rerender(
+      <Popover defaultOpen onOpenChange={secondCallback}>
+        <PopoverTrigger>Open details</PopoverTrigger>
+        <PopoverContent>
+          <button type="button">Popover action</button>
+        </PopoverContent>
+      </Popover>,
+    );
+
+    expect(document.activeElement).toBe(action);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(firstCallback).not.toHaveBeenCalled();
+    expect(secondCallback).toHaveBeenCalledWith(false);
+  });
+
+  it('does not restore focus to the trigger after an outside pointer interaction', () => {
+    render(
+      <>
+        <button type="button">Outside destination</button>
+
+        <Popover defaultOpen>
+          <PopoverTrigger>Open details</PopoverTrigger>
+          <PopoverContent>
+            <button type="button">Popover action</button>
+          </PopoverContent>
+        </Popover>
+      </>,
+    );
+
+    const outside = screen.getByRole('button', {
+      name: 'Outside destination',
+    });
+
+    fireEvent.pointerDown(outside);
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).not.toBe(
+      screen.getByRole('button', { name: 'Open details' }),
+    );
+  });
 });

@@ -1,4 +1,3 @@
-
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Dialog } from './Dialog.js';
@@ -70,9 +69,9 @@ describe('Dialog', () => {
       </Dialog>,
     );
 
-    expect(
-      screen.getByRole('dialog').hasAttribute('aria-describedby'),
-    ).toBe(false);
+    expect(screen.getByRole('dialog').hasAttribute('aria-describedby')).toBe(
+      false,
+    );
   });
 
   it('renders the correctly encoded close icon', () => {
@@ -308,8 +307,46 @@ describe('Dialog', () => {
       </Dialog>,
     );
 
-    expect(
-      screen.queryByRole('button', { name: 'Close dialog' }),
-    ).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Close dialog' })).toBeNull();
+  });
+
+  it('does not restart focus management when the callback identity changes', () => {
+    const firstCallback = vi.fn();
+    const secondCallback = vi.fn();
+
+    const { rerender } = render(
+      <>
+        <button type="button">Open dialog</button>
+
+        <Dialog open onOpenChange={firstCallback} title="Stable focus dialog">
+          <button type="button">Dialog action</button>
+        </Dialog>
+      </>,
+    );
+
+    const dialogAction = screen.getByRole('button', {
+      name: 'Dialog action',
+    });
+
+    dialogAction.focus();
+
+    expect(document.activeElement).toBe(dialogAction);
+
+    rerender(
+      <>
+        <button type="button">Open dialog</button>
+
+        <Dialog open onOpenChange={secondCallback} title="Stable focus dialog">
+          <button type="button">Dialog action</button>
+        </Dialog>
+      </>,
+    );
+
+    expect(document.activeElement).toBe(dialogAction);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(firstCallback).not.toHaveBeenCalled();
+    expect(secondCallback).toHaveBeenCalledWith(false);
   });
 });

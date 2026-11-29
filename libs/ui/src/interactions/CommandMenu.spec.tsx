@@ -232,6 +232,90 @@ describe('CommandMenu', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it('keeps listbox options out of the normal Tab sequence', () => {
+    renderCommandMenu();
+
+    const options = screen.getAllByRole('option');
+
+    expect(options.length).toBeGreaterThan(0);
+
+    for (const option of options) {
+      expect(option.getAttribute('tabindex')).toBe('-1');
+    }
+  });
+
+  it('provides a fallback accessible name for an unnamed search input', () => {
+    render(
+      <CommandMenu defaultOpen>
+        <CommandMenuInput />
+        <CommandMenuList>
+          <CommandMenuItem value="dashboard">Dashboard</CommandMenuItem>
+        </CommandMenuList>
+      </CommandMenu>,
+    );
+
+    expect(
+      screen.getByRole('combobox', { name: 'Search commands' }),
+    ).toBeTruthy();
+  });
+
+  it('does not restart focus management when the callback identity changes', async () => {
+    const firstCallback = vi.fn();
+    const secondCallback = vi.fn();
+
+    const { rerender } = render(
+      <>
+        <button type="button">Outside control</button>
+
+        <CommandMenu defaultOpen onOpenChange={firstCallback}>
+          <CommandMenuInput aria-label="Search commands" />
+          <CommandMenuList>
+            <CommandMenuItem value="dashboard">Dashboard</CommandMenuItem>
+          </CommandMenuList>
+        </CommandMenu>
+      </>,
+    );
+
+    const input = screen.getByRole('combobox');
+
+    await waitFor(() => {
+      expect(document.activeElement).toBe(input);
+    });
+
+    rerender(
+      <>
+        <button type="button">Outside control</button>
+
+        <CommandMenu defaultOpen onOpenChange={secondCallback}>
+          <CommandMenuInput aria-label="Search commands" />
+          <CommandMenuList>
+            <CommandMenuItem value="dashboard">Dashboard</CommandMenuItem>
+          </CommandMenuList>
+        </CommandMenu>
+      </>,
+    );
+
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+
+    expect(firstCallback).not.toHaveBeenCalled();
+    expect(secondCallback).toHaveBeenCalledWith(false);
+  });
+
+  it('does not restore focus to the previous element after an outside pointer interaction', async () => {
+    renderCommandMenu();
+
+    const input = screen.getByRole('combobox');
+    const outsideControl = screen.getByRole('button', {
+      name: 'Outside control',
+    });
+
+    fireEvent.pointerDown(outsideControl);
+
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(document.activeElement).not.toBe(input);
+  });
   it('closes when the user clicks outside the menu', () => {
     renderCommandMenu();
 

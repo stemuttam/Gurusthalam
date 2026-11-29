@@ -29,6 +29,38 @@ interface PopoverContextValue {
 
 const PopoverContext = createContext<PopoverContextValue | null>(null);
 
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'area[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
+function isAvailableFocusableElement(element: HTMLElement): boolean {
+  return (
+    !element.hasAttribute('hidden') &&
+    element.getAttribute('aria-hidden') !== 'true' &&
+    !element.closest('[hidden], [inert], [aria-hidden="true"]')
+  );
+}
+
+function focusInitialPopoverElement(root: HTMLElement): void {
+  const content = root.querySelector<HTMLElement>('[role="dialog"]');
+
+  if (!content) {
+    return;
+  }
+
+  const firstFocusable = Array.from(
+    content.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+  ).find(isAvailableFocusableElement);
+
+  (firstFocusable ?? content).focus();
+}
+
 function usePopoverContext(componentName: string): PopoverContextValue {
   const context = useContext(PopoverContext);
 
@@ -56,26 +88,33 @@ export function Popover({
 }: PopoverProps) {
   const id = useId();
   const rootRef = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef<HTMLButtonElement | null>(null);
+  const restoreFocusOnCloseRef = useRef(true);
 
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
 
   const isControlled = controlledOpen !== undefined;
   const open = isControlled ? controlledOpen : uncontrolledOpen;
 
-  const setOpen = useCallback(
-    (nextOpen: boolean) => {
-      if (nextOpen === open) {
-        return;
-      }
+  const openRef = useRef(open);
+  const isControlledRef = useRef(isControlled);
+  const onOpenChangeRef = useRef(onOpenChange);
 
-      if (!isControlled) {
-        setUncontrolledOpen(nextOpen);
-      }
+  openRef.current = open;
+  isControlledRef.current = isControlled;
+  onOpenChangeRef.current = onOpenChange;
 
-      onOpenChange?.(nextOpen);
-    },
-    [isControlled, onOpenChange, open],
-  );
+  const setOpen = useCallback((nextOpen: boolean) => {
+    if (nextOpen === openRef.current) {
+      return;
+    }
+
+    if (!isControlledRef.current) {
+      setUncontrolledOpen(nextOpen);
+    }
+
+    onOpenChangeRef.current?.(nextOpen);
+  }, []);
 
   const contentId = `${id}-content`;
   const triggerId = `${id}-trigger`;
@@ -85,14 +124,29 @@ export function Popover({
       return;
     }
 
+    restoreFocusOnCloseRef.current = true;
+
+    const root = rootRef.current;
+
+    returnFocusRef.current =
+      root?.querySelector<HTMLButtonElement>('[data-popover-trigger="true"]') ??
+      null;
+
+    if (root) {
+      focusInitialPopoverElement(root);
+    }
+
     function handlePointerDown(event: PointerEvent) {
-      const root = rootRef.current;
+      const currentRoot = rootRef.current;
 
       if (
-        root &&
+        currentRoot &&
         event.target instanceof Node &&
-        !root.contains(event.target)
+        !currentRoot.contains(event.target)
       ) {
+        // Do not restore focus after an outside interaction:
+        // the clicked target should receive focus naturally.
+        restoreFocusOnCloseRef.current = false;
         setOpen(false);
       }
     }
@@ -102,9 +156,9 @@ export function Popover({
         return;
       }
 
-      const root = rootRef.current;
+      const currentRoot = rootRef.current;
 
-      if (!root) {
+      if (!currentRoot) {
         return;
       }
 
@@ -112,10 +166,6 @@ export function Popover({
       event.stopPropagation();
 
       setOpen(false);
-
-      root
-        .querySelector<HTMLButtonElement>('[data-popover-trigger="true"]')
-        ?.focus();
     }
 
     document.addEventListener('pointerdown', handlePointerDown);
@@ -124,6 +174,18 @@ export function Popover({
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
+
+      const returnFocus = returnFocusRef.current;
+
+      if (
+        restoreFocusOnCloseRef.current &&
+        returnFocus?.isConnected &&
+        !returnFocus.disabled
+      ) {
+        returnFocus.focus();
+      }
+
+      returnFocusRef.current = null;
     };
   }, [open, setOpen]);
 

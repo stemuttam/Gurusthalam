@@ -61,6 +61,7 @@ export function CommandMenu({
   const id = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const restoreFocusOnCloseRef = useRef(true);
 
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const [query, setQuery] = useState('');
@@ -72,20 +73,25 @@ export function CommandMenu({
   const isControlled = controlledOpen !== undefined;
   const open = isControlled ? controlledOpen : uncontrolledOpen;
 
-  const setOpen = useCallback(
-    (nextOpen: boolean) => {
-      if (nextOpen === open) {
-        return;
-      }
+  const openRef = useRef(open);
+  const isControlledRef = useRef(isControlled);
+  const onOpenChangeRef = useRef(onOpenChange);
 
-      if (!isControlled) {
-        setUncontrolledOpen(nextOpen);
-      }
+  openRef.current = open;
+  isControlledRef.current = isControlled;
+  onOpenChangeRef.current = onOpenChange;
 
-      onOpenChange?.(nextOpen);
-    },
-    [isControlled, onOpenChange, open],
-  );
+  const setOpen = useCallback((nextOpen: boolean) => {
+    if (nextOpen === openRef.current) {
+      return;
+    }
+
+    if (!isControlledRef.current) {
+      setUncontrolledOpen(nextOpen);
+    }
+
+    onOpenChangeRef.current?.(nextOpen);
+  }, []);
 
   const registerItem = useCallback((itemId: string, matches: boolean) => {
     setMatchingItems((current) => {
@@ -124,6 +130,8 @@ export function CommandMenu({
       return;
     }
 
+    restoreFocusOnCloseRef.current = true;
+
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
@@ -143,6 +151,9 @@ export function CommandMenu({
         event.target instanceof Node &&
         !root.contains(event.target)
       ) {
+        // The user has deliberately moved to another target.
+        // Do not restore focus to the element that opened the menu.
+        restoreFocusOnCloseRef.current = false;
         setOpen(false);
       }
     }
@@ -154,7 +165,7 @@ export function CommandMenu({
 
       const previousFocus = previousFocusRef.current;
 
-      if (previousFocus?.isConnected) {
+      if (restoreFocusOnCloseRef.current && previousFocus?.isConnected) {
         previousFocus.focus();
       }
 
@@ -210,6 +221,8 @@ export function CommandMenuInput({
   onValueChange,
   onKeyDown,
   placeholder = 'Type a command or search...',
+  'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
   ...props
 }: CommandMenuInputProps) {
   const context = useCommandMenuContext('CommandMenuInput');
@@ -284,6 +297,10 @@ export function CommandMenuInput({
           .join(' ')}
         type="text"
         role="combobox"
+        aria-label={
+          ariaLabel ?? (ariaLabelledBy ? undefined : 'Search commands')
+        }
+        aria-labelledby={ariaLabelledBy}
         aria-autocomplete="list"
         aria-expanded="true"
         aria-controls={context.listId}
@@ -415,6 +432,7 @@ export function CommandMenuItem({
       id={id}
       type="button"
       role="option"
+      tabIndex={-1}
       aria-selected={context.activeItemId === id}
       aria-disabled={disabled || undefined}
       disabled={disabled}

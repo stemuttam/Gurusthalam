@@ -24,7 +24,6 @@ describe('Popover', () => {
     renderPopover();
 
     expect(screen.getByRole('button', { name: 'Open details' })).toBeTruthy();
-
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
@@ -397,5 +396,150 @@ describe('Popover', () => {
     expect(document.activeElement).not.toBe(
       screen.getByRole('button', { name: 'Open details' }),
     );
+  });
+
+  it('supports an explicit accessible name with aria-label', () => {
+    render(
+      <Popover defaultOpen>
+        <PopoverTrigger>Open details</PopoverTrigger>
+        <PopoverContent aria-label="Account details">
+          <p>Account information</p>
+        </PopoverContent>
+      </Popover>,
+    );
+
+    const dialog = screen.getByRole('dialog', {
+      name: 'Account details',
+    });
+
+    expect(dialog.getAttribute('aria-label')).toBe('Account details');
+    expect(dialog.hasAttribute('aria-labelledby')).toBe(false);
+  });
+
+  it('supports an explicit accessible name with aria-labelledby', () => {
+    render(
+      <Popover defaultOpen>
+        <PopoverTrigger>Open details</PopoverTrigger>
+        <PopoverContent aria-labelledby="account-dialog-title">
+          <h2 id="account-dialog-title">Account settings</h2>
+        </PopoverContent>
+      </Popover>,
+    );
+
+    const dialog = screen.getByRole('dialog', {
+      name: 'Account settings',
+    });
+
+    expect(dialog.getAttribute('aria-labelledby')).toBe('account-dialog-title');
+  });
+
+  it('uses the trigger as the default accessible name', () => {
+    renderPopover({ defaultOpen: true });
+
+    const dialog = screen.getByRole('dialog', {
+      name: 'Open details',
+    });
+
+    expect(dialog.getAttribute('aria-labelledby')).toBe(
+      screen.getByRole('button', { name: 'Open details' }).id,
+    );
+  });
+
+  it('opens through native Enter and Space button activation', () => {
+    renderPopover();
+
+    const trigger = screen.getByRole('button', {
+      name: 'Open details',
+    });
+
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(trigger);
+
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    fireEvent.keyDown(trigger, { key: ' ' });
+    fireEvent.click(trigger);
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('opens on ArrowDown without requiring a pointer interaction', () => {
+    renderPopover();
+
+    const trigger = screen.getByRole('button', {
+      name: 'Open details',
+    });
+
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('closes only the topmost nested popover on Escape', () => {
+    render(
+      <Popover defaultOpen>
+        <PopoverTrigger>Parent</PopoverTrigger>
+
+        <PopoverContent>
+          <Popover>
+            <PopoverTrigger>Child</PopoverTrigger>
+            <PopoverContent>
+              <button type="button">Child action</button>
+            </PopoverContent>
+          </Popover>
+        </PopoverContent>
+      </Popover>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Child' }));
+
+    const parentDialog = screen.getAllByRole('dialog')[0];
+    const childDialog = screen.getAllByRole('dialog')[1];
+
+    expect(parentDialog).toBeTruthy();
+    expect(childDialog).toBeTruthy();
+
+    screen.getByRole('button', { name: 'Child action' }).focus();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Child' }),
+    );
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Parent' }),
+    );
+  });
+
+  it('does not close a parent popover when Escape is pressed in a child', () => {
+    render(
+      <Popover defaultOpen>
+        <PopoverTrigger>Parent</PopoverTrigger>
+
+        <PopoverContent>
+          <Popover>
+            <PopoverTrigger>Child</PopoverTrigger>
+            <PopoverContent>Child content</PopoverContent>
+          </Popover>
+        </PopoverContent>
+      </Popover>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Child' }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(screen.queryByText('Child content')).toBeNull();
+    expect(
+      screen.getByRole('button', {
+        name: 'Child',
+      }),
+    ).toBeTruthy();
   });
 });

@@ -29,6 +29,12 @@ interface PopoverContextValue {
 
 const PopoverContext = createContext<PopoverContextValue | null>(null);
 
+/**
+ * Tracks open Popovers in activation order so nested Popovers can coordinate
+ * Escape handling. The last registered Popover is the topmost one.
+ */
+const openPopoverStack: symbol[] = [];
+
 const FOCUSABLE_SELECTOR = [
   'a[href]',
   'area[href]',
@@ -90,6 +96,7 @@ export function Popover({
   const rootRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLButtonElement | null>(null);
   const restoreFocusOnCloseRef = useRef(true);
+  const stackTokenRef = useRef(Symbol('popover'));
 
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
 
@@ -126,6 +133,9 @@ export function Popover({
 
     restoreFocusOnCloseRef.current = true;
 
+    const stackToken = stackTokenRef.current;
+    openPopoverStack.push(stackToken);
+
     const root = rootRef.current;
 
     returnFocusRef.current =
@@ -144,8 +154,7 @@ export function Popover({
         event.target instanceof Node &&
         !currentRoot.contains(event.target)
       ) {
-        // Do not restore focus after an outside interaction:
-        // the clicked target should receive focus naturally.
+        // The outside target should receive focus naturally.
         restoreFocusOnCloseRef.current = false;
         setOpen(false);
       }
@@ -153,6 +162,11 @@ export function Popover({
 
     function handleKeyDown(event: globalThis.KeyboardEvent) {
       if (event.key !== 'Escape') {
+        return;
+      }
+
+      // Only the topmost open Popover may respond to Escape.
+      if (openPopoverStack[openPopoverStack.length - 1] !== stackToken) {
         return;
       }
 
@@ -174,6 +188,12 @@ export function Popover({
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
+
+      const stackIndex = openPopoverStack.lastIndexOf(stackToken);
+
+      if (stackIndex !== -1) {
+        openPopoverStack.splice(stackIndex, 1);
+      }
 
       const returnFocus = returnFocusRef.current;
 
@@ -253,15 +273,9 @@ export function PopoverTrigger({
           return;
         }
 
-        if (
-          event.key === 'ArrowDown' ||
-          event.key === 'Enter' ||
-          event.key === ' '
-        ) {
-          if (!context.open) {
-            event.preventDefault();
-            context.setOpen(true);
-          }
+        if (event.key === 'ArrowDown' && !context.open) {
+          event.preventDefault();
+          context.setOpen(true);
         }
       }}
     >
@@ -284,6 +298,8 @@ export function PopoverContent({
   sideOffset = 8,
   className,
   style,
+  'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
   ...props
 }: PopoverContentProps) {
   const context = usePopoverContext('PopoverContent');
@@ -292,12 +308,21 @@ export function PopoverContent({
     return null;
   }
 
+  /*
+   * The trigger remains the default accessible name for backwards
+   * compatibility. Consumers may provide aria-label or aria-labelledby
+   * when the dialog needs a distinct name.
+   */
+  const resolvedAriaLabelledBy =
+    ariaLabelledBy ?? (ariaLabel ? undefined : context.triggerId);
+
   return (
     <div
       {...props}
       id={context.contentId}
       role="dialog"
-      aria-labelledby={context.triggerId}
+      aria-label={ariaLabel}
+      aria-labelledby={resolvedAriaLabelledBy}
       tabIndex={-1}
       data-side={side}
       data-align={align}

@@ -12,6 +12,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from 'react';
+import { createPortal } from 'react-dom';
 
 interface CommandMenuContextValue {
   open: boolean;
@@ -23,6 +24,7 @@ interface CommandMenuContextValue {
   inputId: string;
   listId: string;
   rootRef: RefObject<HTMLDivElement | null>;
+  portalContainer: HTMLDivElement | null;
   matchingCount: number;
   registerItem: (id: string, matches: boolean) => void;
   unregisterItem: (id: string) => void;
@@ -63,6 +65,9 @@ export function CommandMenu({
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const restoreFocusOnCloseRef = useRef(true);
 
+  const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(
+    null,
+  );
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const [query, setQuery] = useState('');
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
@@ -91,6 +96,11 @@ export function CommandMenu({
     }
 
     onOpenChangeRef.current?.(nextOpen);
+  }, []);
+
+  const setRootElement = useCallback((element: HTMLDivElement | null) => {
+    rootRef.current = element;
+    setPortalContainer(element);
   }, []);
 
   const registerItem = useCallback((itemId: string, matches: boolean) => {
@@ -183,6 +193,7 @@ export function CommandMenu({
     inputId,
     listId,
     rootRef,
+    portalContainer,
     matchingCount: Array.from(matchingItems.values()).filter(Boolean).length,
     registerItem,
     unregisterItem,
@@ -197,7 +208,7 @@ export function CommandMenu({
     <CommandMenuContext.Provider value={context}>
       <div
         {...props}
-        ref={rootRef}
+        ref={setRootElement}
         className={['gt-command-menu', className ?? '']
           .filter(Boolean)
           .join(' ')}
@@ -268,11 +279,13 @@ export function CommandMenuInput({
     }
 
     if (event.key === 'Enter') {
-      event.preventDefault();
-
       const activeItem = items.find((item) => item.id === context.activeItemId);
 
-      activeItem?.click();
+      if (activeItem) {
+        event.preventDefault();
+        activeItem.click();
+      }
+
       return;
     }
 
@@ -327,6 +340,8 @@ export interface CommandMenuListProps extends HTMLAttributes<HTMLDivElement> {
 export function CommandMenuList({
   children,
   className,
+  'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
   ...props
 }: CommandMenuListProps) {
   const context = useCommandMenuContext('CommandMenuList');
@@ -336,7 +351,8 @@ export function CommandMenuList({
       {...props}
       id={context.listId}
       role="listbox"
-      aria-label="Commands"
+      aria-label={ariaLabelledBy ? undefined : (ariaLabel ?? 'Commands')}
+      aria-labelledby={ariaLabelledBy}
       className={['gt-command-menu__list', className ?? '']
         .filter(Boolean)
         .join(' ')}
@@ -417,10 +433,10 @@ export function CommandMenuItem({
   }, [context.registerItem, context.unregisterItem, id, matches]);
 
   useEffect(() => {
-    if (!matches && context.activeItemId === id) {
+    if ((!matches || disabled) && context.activeItemId === id) {
       context.setActiveItemId(null);
     }
-  }, [context.activeItemId, context.setActiveItemId, id, matches]);
+  }, [context.activeItemId, context.setActiveItemId, disabled, id, matches]);
 
   if (!matches) {
     return null;
@@ -433,13 +449,15 @@ export function CommandMenuItem({
       type="button"
       role="option"
       tabIndex={-1}
-      aria-selected={context.activeItemId === id}
+      aria-selected={context.activeItemId === id && !disabled}
       aria-disabled={disabled || undefined}
       disabled={disabled}
       data-command-item="true"
       className={[
         'gt-command-menu__item',
-        context.activeItemId === id ? 'gt-command-menu__item--active' : '',
+        context.activeItemId === id && !disabled
+          ? 'gt-command-menu__item--active'
+          : '',
         className ?? '',
       ]
         .filter(Boolean)
@@ -476,7 +494,8 @@ export function CommandMenuSeparator({
   return (
     <div
       {...props}
-      role="separator"
+      role="presentation"
+      aria-hidden="true"
       className={['gt-command-menu__separator', className ?? '']
         .filter(Boolean)
         .join(' ')}
@@ -495,19 +514,26 @@ export function CommandMenuEmpty({
 }: CommandMenuEmptyProps) {
   const context = useCommandMenuContext('CommandMenuEmpty');
 
-  if (!context.query.trim() || context.matchingCount > 0) {
+  if (
+    !context.query.trim() ||
+    context.matchingCount > 0 ||
+    !context.portalContainer
+  ) {
     return null;
   }
 
-  return (
+  return createPortal(
     <div
       {...props}
       role="status"
+      aria-live="polite"
+      aria-atomic="true"
       className={['gt-command-menu__empty', className ?? '']
         .filter(Boolean)
         .join(' ')}
     >
       {children}
-    </div>
+    </div>,
+    context.portalContainer,
   );
 }

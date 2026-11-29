@@ -86,19 +86,30 @@ describe('CommandMenu', () => {
     });
   });
 
-  it('renders command groups and their headings', () => {
+  it('renders command groups and their accessible names', () => {
     renderCommandMenu();
 
     expect(screen.getByRole('group', { name: 'Navigation' })).toBeTruthy();
     expect(screen.getByRole('group', { name: 'Actions' })).toBeTruthy();
   });
 
-  it('renders command items and separators', () => {
+  it('renders command items', () => {
     renderCommandMenu();
 
     expect(screen.getByRole('option', { name: 'Dashboard' })).toBeTruthy();
     expect(screen.getByRole('option', { name: 'Courses' })).toBeTruthy();
-    expect(screen.getByRole('separator')).toBeTruthy();
+  });
+
+  it('renders the visual separator without exposing it as a listbox child', () => {
+    renderCommandMenu();
+
+    const listbox = screen.getByRole('listbox');
+    const separator = document.querySelector('.gt-command-menu__separator');
+
+    expect(separator).toBeTruthy();
+    expect(separator?.getAttribute('role')).toBe('presentation');
+    expect(separator?.getAttribute('aria-hidden')).toBe('true');
+    expect(listbox.contains(separator)).toBe(true);
   });
 
   it('filters commands using the search input', async () => {
@@ -136,6 +147,22 @@ describe('CommandMenu', () => {
     expect((await screen.findByRole('status')).textContent).toBe(
       'No matching commands.',
     );
+  });
+
+  it('keeps the empty-results status outside the listbox accessibility structure', async () => {
+    renderCommandMenu();
+
+    fireEvent.change(screen.getByRole('combobox'), {
+      target: { value: 'not-a-command' },
+    });
+
+    const status = await screen.findByRole('status');
+    const listbox = screen.getByRole('listbox');
+
+    expect(status).toBeTruthy();
+    expect(status.getAttribute('aria-live')).toBe('polite');
+    expect(status.getAttribute('aria-atomic')).toBe('true');
+    expect(listbox.contains(status)).toBe(false);
   });
 
   it('hides the empty state when the search is cleared', async () => {
@@ -188,10 +215,12 @@ describe('CommandMenu', () => {
     fireEvent.keyDown(input, { key: 'ArrowDown' });
 
     expect(dashboard.getAttribute('aria-selected')).toBe('true');
+    expect(input.getAttribute('aria-activedescendant')).toBe(dashboard.id);
 
     fireEvent.keyDown(input, { key: 'ArrowDown' });
 
     expect(courses.getAttribute('aria-selected')).toBe('true');
+    expect(input.getAttribute('aria-activedescendant')).toBe(courses.id);
   });
 
   it('moves to the last enabled command with ArrowUp from the start', () => {
@@ -203,6 +232,83 @@ describe('CommandMenu', () => {
     fireEvent.keyDown(input, { key: 'ArrowUp' });
 
     expect(settings.getAttribute('aria-selected')).toBe('true');
+    expect(input.getAttribute('aria-activedescendant')).toBe(settings.id);
+  });
+
+  it('does not include disabled commands in keyboard navigation', () => {
+    renderCommandMenu();
+
+    const input = screen.getByRole('combobox');
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+
+    expect(input.getAttribute('aria-activedescendant')).not.toBe(
+      screen.getByRole('option', { name: 'Archived' }).id,
+    );
+  });
+
+  it('clears the active descendant when filtering removes the active option', () => {
+    renderCommandMenu();
+
+    const input = screen.getByRole('combobox');
+    const dashboard = screen.getByRole('option', { name: 'Dashboard' });
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+
+    expect(input.getAttribute('aria-activedescendant')).toBe(dashboard.id);
+
+    fireEvent.change(input, {
+      target: { value: 'course' },
+    });
+
+    expect(input.getAttribute('aria-activedescendant')).toBeNull();
+    expect(screen.getByRole('option', { name: 'Courses' })).toBeTruthy();
+  });
+
+  it('clears the active descendant when an active item becomes disabled', async () => {
+    const { rerender } = render(
+      <CommandMenu defaultOpen>
+        <CommandMenuInput aria-label="Search commands" />
+        <CommandMenuList>
+          <CommandMenuItem value="dashboard">Dashboard</CommandMenuItem>
+          <CommandMenuItem value="courses" disabled={false}>
+            Courses
+          </CommandMenuItem>
+        </CommandMenuList>
+      </CommandMenu>,
+    );
+
+    const input = screen.getByRole('combobox');
+    const courses = screen.getByRole('option', { name: 'Courses' });
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+
+    expect(input.getAttribute('aria-activedescendant')).toBe(courses.id);
+
+    rerender(
+      <CommandMenu defaultOpen>
+        <CommandMenuInput aria-label="Search commands" />
+        <CommandMenuList>
+          <CommandMenuItem value="dashboard">Dashboard</CommandMenuItem>
+          <CommandMenuItem value="courses" disabled>
+            Courses
+          </CommandMenuItem>
+        </CommandMenuList>
+      </CommandMenu>,
+    );
+
+    await waitFor(() => {
+      expect(input.getAttribute('aria-activedescendant')).toBeNull();
+    });
+
+    expect(
+      screen
+        .getByRole('option', { name: 'Courses' })
+        .getAttribute('aria-selected'),
+    ).toBe('false');
   });
 
   it('selects the active command with Enter', () => {
@@ -217,6 +323,22 @@ describe('CommandMenu', () => {
 
     expect(onSelect).toHaveBeenCalled();
     expect(screen.queryByRole('combobox')).toBeNull();
+  });
+
+  it('does not prevent Enter when no command is active', () => {
+    renderCommandMenu();
+
+    const input = screen.getByRole('combobox');
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    });
+
+    input.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(screen.getByRole('combobox')).toBeTruthy();
   });
 
   it('closes on Escape', () => {
@@ -257,6 +379,90 @@ describe('CommandMenu', () => {
     expect(
       screen.getByRole('combobox', { name: 'Search commands' }),
     ).toBeTruthy();
+  });
+
+  it('preserves a caller-provided input accessible name', () => {
+    render(
+      <CommandMenu defaultOpen>
+        <CommandMenuInput aria-label="Find a destination" />
+        <CommandMenuList>
+          <CommandMenuItem value="dashboard">Dashboard</CommandMenuItem>
+        </CommandMenuList>
+      </CommandMenu>,
+    );
+
+    expect(
+      screen.getByRole('combobox', { name: 'Find a destination' }),
+    ).toBeTruthy();
+  });
+
+  it('preserves an input labelledby relationship', () => {
+    render(
+      <CommandMenu defaultOpen>
+        <span id="command-search-label">Choose a command</span>
+        <CommandMenuInput aria-labelledby="command-search-label" />
+        <CommandMenuList>
+          <CommandMenuItem value="dashboard">Dashboard</CommandMenuItem>
+        </CommandMenuList>
+      </CommandMenu>,
+    );
+
+    const input = screen.getByRole('combobox', {
+      name: 'Choose a command',
+    });
+
+    expect(input.getAttribute('aria-labelledby')).toBe('command-search-label');
+  });
+
+  it('preserves input descriptions supplied by the caller', () => {
+    render(
+      <CommandMenu defaultOpen>
+        <span id="command-search-help">Type to filter available commands.</span>
+        <CommandMenuInput aria-describedby="command-search-help" />
+        <CommandMenuList>
+          <CommandMenuItem value="dashboard">Dashboard</CommandMenuItem>
+        </CommandMenuList>
+      </CommandMenu>,
+    );
+
+    expect(screen.getByRole('combobox').getAttribute('aria-describedby')).toBe(
+      'command-search-help',
+    );
+  });
+
+  it('supports a custom listbox accessible name', () => {
+    render(
+      <CommandMenu defaultOpen>
+        <CommandMenuInput />
+        <CommandMenuList aria-label="Available destinations">
+          <CommandMenuItem value="dashboard">Dashboard</CommandMenuItem>
+        </CommandMenuList>
+      </CommandMenu>,
+    );
+
+    expect(
+      screen.getByRole('listbox', { name: 'Available destinations' }),
+    ).toBeTruthy();
+  });
+
+  it('supports a listbox labelledby relationship', () => {
+    render(
+      <CommandMenu defaultOpen>
+        <span id="destination-list-label">Destination commands</span>
+        <CommandMenuInput />
+        <CommandMenuList aria-labelledby="destination-list-label">
+          <CommandMenuItem value="dashboard">Dashboard</CommandMenuItem>
+        </CommandMenuList>
+      </CommandMenu>,
+    );
+
+    const listbox = screen.getByRole('listbox', {
+      name: 'Destination commands',
+    });
+
+    expect(listbox.getAttribute('aria-labelledby')).toBe(
+      'destination-list-label',
+    );
   });
 
   it('does not restart focus management when the callback identity changes', async () => {
@@ -316,6 +522,7 @@ describe('CommandMenu', () => {
     expect(screen.queryByRole('combobox')).toBeNull();
     expect(document.activeElement).not.toBe(input);
   });
+
   it('closes when the user clicks outside the menu', () => {
     renderCommandMenu();
 
@@ -386,5 +593,47 @@ describe('CommandMenu', () => {
     fireEvent.click(screen.getByRole('option', { name: 'Dashboard' }));
 
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('does not generate duplicate IDs across multiple command menus', () => {
+    render(
+      <>
+        <CommandMenu defaultOpen>
+          <CommandMenuInput aria-label="First command search" />
+          <CommandMenuList>
+            <CommandMenuItem value="first">First command</CommandMenuItem>
+          </CommandMenuList>
+        </CommandMenu>
+
+        <CommandMenu defaultOpen>
+          <CommandMenuInput aria-label="Second command search" />
+          <CommandMenuList>
+            <CommandMenuItem value="second">Second command</CommandMenuItem>
+          </CommandMenuList>
+        </CommandMenu>
+      </>,
+    );
+
+    const inputs = screen.getAllByRole('combobox');
+    const listboxes = screen.getAllByRole('listbox');
+    const options = screen.getAllByRole('option');
+
+    const ids = [...inputs, ...listboxes, ...options].map(
+      (element) => element.id,
+    );
+
+    expect(new Set(ids).size).toBe(ids.length);
+
+    for (const input of inputs) {
+      const controlledId = input.getAttribute('aria-controls');
+
+      if (controlledId === null || controlledId.length === 0) {
+        throw new Error(
+          'Expected every command search input to reference its controlled listbox.',
+        );
+      }
+
+      expect(document.getElementById(controlledId)).toBeTruthy();
+    }
   });
 });

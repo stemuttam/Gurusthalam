@@ -3,6 +3,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ButtonHTMLAttributes,
@@ -11,12 +12,16 @@ import {
   type ReactNode,
 } from 'react';
 
+type MenuFocusPosition = 'first' | 'last';
+
 interface DropdownMenuContextValue {
   open: boolean;
   setOpen: (open: boolean) => void;
   menuId: string;
   triggerId: string;
-  focusItem: (position: 'first' | 'last') => void;
+  focusItem: (position: MenuFocusPosition) => void;
+  scheduleCloseAfterTab: () => void;
+  cancelScheduledClose: () => void;
 }
 
 const DropdownMenuContext = createContext<DropdownMenuContextValue | null>(
@@ -36,6 +41,14 @@ function useDropdownMenuContext(componentName: string) {
 const MENU_ITEM_SELECTOR =
   '[role="menuitem"]:not([aria-disabled="true"]):not([disabled])';
 
+const TYPEAHEAD_RESET_MS = 500;
+
+function getEnabledMenuItems(container: HTMLElement) {
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(MENU_ITEM_SELECTOR),
+  );
+}
+
 export interface DropdownMenuProps extends HTMLAttributes<HTMLDivElement> {
   children: ReactNode;
   defaultOpen?: boolean;
@@ -50,24 +63,53 @@ export function DropdownMenu({
   const id = useId();
   const [open, setOpen] = useState(defaultOpen);
   const rootRef = useRef<HTMLDivElement>(null);
+  const pendingFocusRef = useRef<MenuFocusPosition | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const menuId = `${id}-menu`;
   const triggerId = `${id}-trigger`;
 
-  function focusItem(position: 'first' | 'last') {
-    requestAnimationFrame(() => {
-      const items =
-        rootRef.current?.querySelectorAll<HTMLElement>(MENU_ITEM_SELECTOR);
-
-      if (!items?.length) {
-        return;
-      }
-
-      const target = position === 'first' ? items[0] : items[items.length - 1];
-
-      target?.focus();
-    });
+  function cancelScheduledClose() {
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
   }
+
+  function scheduleCloseAfterTab() {
+    cancelScheduledClose();
+
+    // Allow the browser's native Tab or Shift+Tab action to move focus
+    // before the currently focused menu item is removed from the DOM.
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      setOpen(false);
+    }, 0);
+  }
+
+  function focusItem(position: MenuFocusPosition) {
+    pendingFocusRef.current = position;
+  }
+
+  useLayoutEffect(() => {
+    if (!open) {
+      pendingFocusRef.current = null;
+      return;
+    }
+
+    const position = pendingFocusRef.current;
+
+    if (!position) {
+      return;
+    }
+
+    const items = rootRef.current ? getEnabledMenuItems(rootRef.current) : [];
+
+    const target = position === 'first' ? items[0] : items[items.length - 1];
+
+    pendingFocusRef.current = null;
+    target?.focus();
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -79,6 +121,12 @@ export function DropdownMenu({
         event.target instanceof Node &&
         !rootRef.current?.contains(event.target)
       ) {
+        if (closeTimerRef.current !== null) {
+          clearTimeout(closeTimerRef.current);
+          closeTimerRef.current = null;
+        }
+
+        pendingFocusRef.current = null;
         setOpen(false);
       }
     }
@@ -90,12 +138,23 @@ export function DropdownMenu({
     };
   }, [open]);
 
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const context: DropdownMenuContextValue = {
     open,
     setOpen,
     menuId,
     triggerId,
     focusItem,
+    scheduleCloseAfterTab,
+    cancelScheduledClose,
   };
 
   return (
@@ -143,6 +202,8 @@ export function DropdownMenuTrigger({
         }
 
         const nextOpen = !context.open;
+
+        context.cancelScheduledClose();
         context.setOpen(nextOpen);
 
         if (nextOpen) {
@@ -158,10 +219,12 @@ export function DropdownMenuTrigger({
 
         if (event.key === 'ArrowDown') {
           event.preventDefault();
+          context.cancelScheduledClose();
           context.setOpen(true);
           context.focusItem('first');
         } else if (event.key === 'ArrowUp') {
           event.preventDefault();
+          context.cancelScheduledClose();
           context.setOpen(true);
           context.focusItem('last');
         }
@@ -185,6 +248,8 @@ export function DropdownMenuContent({
   ...props
 }: DropdownMenuContentProps) {
   const context = useDropdownMenuContext('DropdownMenuContent');
+  const typeaheadBufferRef = useRef<string>('');
+  const lastTypeaheadTimeRef = useRef(0);
 
   if (!context.open) {
     return null;
@@ -197,23 +262,21 @@ export function DropdownMenuContent({
       return;
     }
 
-    const items = Array.from(
-      event.currentTarget.querySelectorAll<HTMLElement>(MENU_ITEM_SELECTOR),
-    );
-
+    const items = getEnabledMenuItems(event.currentTarget);
     const currentIndex = items.indexOf(document.activeElement as HTMLElement);
 
     if (event.key === 'Escape') {
       event.preventDefault();
+      context.cancelScheduledClose();
       context.setOpen(false);
       document.getElementById(context.triggerId)?.focus();
       return;
     }
 
     if (event.key === 'Tab') {
-  context.setOpen(false);
-  return;
-}
+      context.scheduleCloseAfterTab();
+      return;
+    }
 
     if (items.length === 0) {
       return;
@@ -230,6 +293,58 @@ export function DropdownMenuContent({
     } else if (event.key === 'ArrowUp') {
       nextIndex = (currentIndex - 1 + items.length) % items.length;
     } else {
+      const isPrintableCharacter =
+        event.key.length === 1 &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        event.key !== ' ';
+
+      if (!isPrintableCharacter) {
+        return;
+      }
+
+      const now = Date.now();
+      const previousBuffer = typeaheadBufferRef.current;
+      const isWithinTypeaheadWindow =
+        now - lastTypeaheadTimeRef.current <= TYPEAHEAD_RESET_MS;
+
+      const nextBuffer = isWithinTypeaheadWindow
+        ? `${previousBuffer}${event.key.toLocaleLowerCase()}`
+        : event.key.toLocaleLowerCase();
+
+      const firstCharacter = nextBuffer.charAt(0);
+      const repeatedCharacter =
+        nextBuffer.length > 1 &&
+        [...nextBuffer].every((character) => character === firstCharacter);
+
+      // charAt(0) always returns a string, including for an empty string.
+      // This avoids the string | undefined type produced by nextBuffer[0]
+      // when noUncheckedIndexedAccess is enabled.
+      typeaheadBufferRef.current = repeatedCharacter
+        ? firstCharacter
+        : nextBuffer;
+      lastTypeaheadTimeRef.current = now;
+
+      const searchText = typeaheadBufferRef.current;
+      const startIndex = currentIndex < 0 ? 0 : currentIndex + 1;
+
+      const matchingItem = [
+        ...items.slice(startIndex),
+        ...items.slice(0, startIndex),
+      ].find((item) =>
+        (item.textContent ?? '')
+          .trim()
+          .toLocaleLowerCase()
+          .startsWith(searchText),
+      );
+
+      if (!matchingItem) {
+        return;
+      }
+
+      event.preventDefault();
+      matchingItem.focus();
       return;
     }
 
@@ -291,6 +406,7 @@ export function DropdownMenuItem({
         }
 
         onSelect?.();
+        context.cancelScheduledClose();
         context.setOpen(false);
         document.getElementById(context.triggerId)?.focus();
       }}

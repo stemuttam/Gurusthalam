@@ -1,5 +1,4 @@
-
-import { createEvent, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -17,9 +16,7 @@ describe('DropdownMenu', () => {
         <DropdownMenuTrigger>Course actions</DropdownMenuTrigger>
 
         <DropdownMenuContent>
-          <DropdownMenuItem onSelect={onSelect}>
-            Edit course
-          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={onSelect}>Edit course</DropdownMenuItem>
           <DropdownMenuItem onSelect={onSelect}>
             Duplicate course
           </DropdownMenuItem>
@@ -41,9 +38,9 @@ describe('DropdownMenu', () => {
 
     expect(screen.getByRole('menu')).toBeTruthy();
     expect(
-      screen.getByRole('button', { name: 'Course actions' }).getAttribute(
-        'aria-expanded',
-      ),
+      screen
+        .getByRole('button', { name: 'Course actions' })
+        .getAttribute('aria-expanded'),
     ).toBe('true');
   });
 
@@ -57,6 +54,23 @@ describe('DropdownMenu', () => {
       screen.getByRole('menuitem', { name: 'Duplicate course' }),
     ).toBeTruthy();
     expect(screen.getByRole('separator')).toBeTruthy();
+  });
+
+  it('exposes the correct trigger and menu accessibility relationships', () => {
+    renderMenu();
+
+    const trigger = screen.getByRole('button', { name: 'Course actions' });
+
+    expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(trigger);
+
+    const menu = screen.getByRole('menu');
+
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(trigger.getAttribute('aria-controls')).toBe(menu.id);
+    expect(menu.getAttribute('aria-labelledby')).toBe(trigger.id);
   });
 
   it('calls onSelect and closes the menu after selecting an item', () => {
@@ -88,6 +102,40 @@ describe('DropdownMenu', () => {
 
     expect(screen.queryByRole('menu')).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('focuses the first enabled item when opened with a trigger click', () => {
+    renderMenu();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Course actions' }));
+
+    expect(document.activeElement).toBe(
+      screen.getByRole('menuitem', { name: 'Edit course' }),
+    );
+  });
+
+  it('focuses the first enabled item when opened with ArrowDown', () => {
+    renderMenu();
+
+    const trigger = screen.getByRole('button', { name: 'Course actions' });
+
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+
+    expect(document.activeElement).toBe(
+      screen.getByRole('menuitem', { name: 'Edit course' }),
+    );
+  });
+
+  it('focuses the last enabled item when opened with ArrowUp', () => {
+    renderMenu();
+
+    const trigger = screen.getByRole('button', { name: 'Course actions' });
+
+    fireEvent.keyDown(trigger, { key: 'ArrowUp' });
+
+    expect(document.activeElement).toBe(
+      screen.getByRole('menuitem', { name: 'Duplicate course' }),
+    );
   });
 
   it('supports ArrowDown and Home movement between menu items', () => {
@@ -132,24 +180,85 @@ describe('DropdownMenu', () => {
     expect(document.activeElement).toBe(secondItem);
   });
 
-  it('supports opening the menu with ArrowDown from its trigger', () => {
+  it('wraps from the last enabled item to the first enabled item', () => {
     renderMenu();
 
-    const trigger = screen.getByRole('button', { name: 'Course actions' });
+    fireEvent.click(screen.getByRole('button', { name: 'Course actions' }));
 
-    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    const menu = screen.getByRole('menu');
+    const firstItem = screen.getByRole('menuitem', { name: 'Edit course' });
+    const secondItem = screen.getByRole('menuitem', {
+      name: 'Duplicate course',
+    });
 
-    expect(screen.getByRole('menu')).toBeTruthy();
+    secondItem.focus();
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+
+    expect(document.activeElement).toBe(firstItem);
   });
 
-  it('supports opening the menu with ArrowUp from its trigger', () => {
+  it('skips disabled items during keyboard navigation', () => {
     renderMenu();
 
-    const trigger = screen.getByRole('button', { name: 'Course actions' });
+    fireEvent.click(screen.getByRole('button', { name: 'Course actions' }));
 
-    fireEvent.keyDown(trigger, { key: 'ArrowUp' });
+    const menu = screen.getByRole('menu');
+    const secondItem = screen.getByRole('menuitem', {
+      name: 'Duplicate course',
+    });
 
+    secondItem.focus();
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+
+    expect(document.activeElement).toBe(
+      screen.getByRole('menuitem', { name: 'Edit course' }),
+    );
+
+    expect(document.activeElement?.getAttribute('aria-disabled')).not.toBe(
+      'true',
+    );
+  });
+
+  it('supports typeahead navigation by menu item text', () => {
+    renderMenu();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Course actions' }));
+
+    const menu = screen.getByRole('menu');
+
+    fireEvent.keyDown(menu, { key: 'd' });
+
+    expect(document.activeElement).toBe(
+      screen.getByRole('menuitem', { name: 'Duplicate course' }),
+    );
+  });
+
+  it('does not prevent native Tab behavior and closes after the key event', async () => {
+    renderMenu();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Course actions' }));
+
+    const menu = screen.getByRole('menu');
+    const event = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+
+    menu.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(false);
     expect(screen.getByRole('menu')).toBeTruthy();
+
+    // The component intentionally defers closing so the browser can perform
+    // its native Tab/Shift+Tab focus movement before the menu unmounts.
+    // Wrapping the timer flush in act() ensures React processes the resulting
+    // state update within the test's act boundary.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(screen.queryByRole('menu')).toBeNull();
   });
 
   it('closes when the user clicks outside the menu', () => {
@@ -178,24 +287,59 @@ describe('DropdownMenu', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
-  it('closes on Tab without preventing normal focus movement', () => {
-  renderMenu();
+  it('does not close when the user interacts inside the menu', () => {
+    renderMenu();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Course actions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Course actions' }));
 
-  const menu = screen.getByRole('menu');
+    const menu = screen.getByRole('menu');
+    const item = screen.getByRole('menuitem', { name: 'Edit course' });
 
-  expect(menu).toBeTruthy();
+    fireEvent.pointerDown(item);
 
-  const event = createEvent.keyDown(menu, {
-    key: 'Tab',
-    bubbles: true,
-    cancelable: true,
+    expect(screen.getByRole('menu')).toBe(menu);
   });
 
-  fireEvent(menu, event);
+  it('does not close when a trigger click is prevented', () => {
+    render(
+      <DropdownMenu>
+        <DropdownMenuTrigger onClick={(event) => event.preventDefault()}>
+          Course actions
+        </DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem>Edit course</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
 
-  expect(screen.queryByRole('menu')).toBeNull();
-  expect(event.defaultPrevented).toBe(false);
-});
+    const trigger = screen.getByRole('button', { name: 'Course actions' });
+
+    fireEvent.click(trigger);
+
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('does not select an item when its click is prevented', () => {
+    const onSelect = vi.fn();
+
+    render(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>Course actions</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem
+            onClick={(event) => event.preventDefault()}
+            onSelect={onSelect}
+          >
+            Edit course
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit course' }));
+
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.getByRole('menu')).toBeTruthy();
+  });
 });

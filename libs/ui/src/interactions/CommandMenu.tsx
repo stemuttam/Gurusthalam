@@ -28,6 +28,8 @@ interface CommandMenuContextValue {
   matchingCount: number;
   registerItem: (id: string, matches: boolean) => void;
   unregisterItem: (id: string) => void;
+  registerNestedRoot: (root: HTMLDivElement) => void;
+  unregisterNestedRoot: (root: HTMLDivElement) => void;
   selectItem: () => void;
 }
 
@@ -45,13 +47,6 @@ function useCommandMenuContext(componentName: string) {
   return context;
 }
 
-/**
- * Returns only enabled options owned by the supplied listbox.
- *
- * Nested CommandMenu instances may exist inside a parent menu's DOM tree.
- * An option is owned by this listbox only when this listbox is its closest
- * listbox ancestor.
- */
 function getEnabledCommandItems(
   root: HTMLDivElement | null,
   listId: string,
@@ -93,13 +88,18 @@ export function CommandMenu({
   ...props
 }: CommandMenuProps) {
   const id = useId();
+  const parentContext = useContext(CommandMenuContext);
+
   const rootRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const restoreFocusOnCloseRef = useRef(true);
+  const nestedRootsRef = useRef(new Set<HTMLDivElement>());
 
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(
     null,
   );
+  const [nestedPortalTarget, setNestedPortalTarget] =
+    useState<HTMLElement | null>(null);
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const [query, setQuery] = useState('');
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
@@ -135,6 +135,22 @@ export function CommandMenu({
     setPortalContainer(element);
   }, []);
 
+  const registerNestedRoot = useCallback(
+    (root: HTMLDivElement) => {
+      nestedRootsRef.current.add(root);
+      parentContext?.registerNestedRoot(root);
+    },
+    [parentContext?.registerNestedRoot],
+  );
+
+  const unregisterNestedRoot = useCallback(
+    (root: HTMLDivElement) => {
+      nestedRootsRef.current.delete(root);
+      parentContext?.unregisterNestedRoot(root);
+    },
+    [parentContext?.unregisterNestedRoot],
+  );
+
   const registerItem = useCallback((itemId: string, matches: boolean) => {
     setMatchingItems((current) => {
       if (current.get(itemId) === matches) {
@@ -147,22 +163,19 @@ export function CommandMenu({
     });
   }, []);
 
-  const unregisterItem = useCallback(
-    (itemId: string) => {
-      setMatchingItems((current) => {
-        if (!current.has(itemId)) {
-          return current;
-        }
+  const unregisterItem = useCallback((itemId: string) => {
+    setMatchingItems((current) => {
+      if (!current.has(itemId)) {
+        return current;
+      }
 
-        const next = new Map(current);
-        next.delete(itemId);
-        return next;
-      });
+      const next = new Map(current);
+      next.delete(itemId);
+      return next;
+    });
 
-      setActiveItemId((current) => (current === itemId ? null : current));
-    },
-    [setActiveItemId],
-  );
+    setActiveItemId((current) => (current === itemId ? null : current));
+  }, []);
 
   const selectItem = useCallback(() => {
     onSelect?.();
@@ -172,8 +185,50 @@ export function CommandMenu({
   const inputId = `${id}-input`;
   const listId = `${id}-list`;
 
+  /*
+   * A nested CommandMenu must not be rendered inside its parent's listbox.
+   * Portals preserve the React context hierarchy while moving the DOM root
+   * outside the ancestor listbox.
+   */
   useEffect(() => {
-    if (!open) {
+    if (!parentContext || !open) {
+      setNestedPortalTarget(null);
+      return;
+    }
+
+    setNestedPortalTarget(document.body);
+  }, [open, parentContext?.registerNestedRoot]);
+
+  /*
+   * Register this menu's portal root with its parent. Registration propagates
+   * through ancestors so every ancestor recognizes descendant menus as
+   * internal pointer interactions.
+   */
+  useEffect(() => {
+    const root = rootRef.current;
+
+    if (!root || !parentContext) {
+      return;
+    }
+
+    parentContext.registerNestedRoot(root);
+
+    return () => {
+      parentContext.unregisterNestedRoot(root);
+    };
+  }, [
+    parentContext?.registerNestedRoot,
+    parentContext?.unregisterNestedRoot,
+    nestedPortalTarget,
+    portalContainer,
+  ]);
+
+  /*
+   * Focus management starts only after the root exists. This is important
+   * for nested menus because their portal target is established in an effect.
+   */
+  useEffect(() => {
+    if (!open || !rootRef.current) {
       return;
     }
 
@@ -184,22 +239,28 @@ export function CommandMenu({
         ? document.activeElement
         : null;
 
-    const input = rootRef.current?.querySelector<HTMLInputElement>(
+    const input = rootRef.current.querySelector<HTMLInputElement>(
       '[data-command-input="true"]',
     );
 
     input?.focus();
 
     function handlePointerDown(event: PointerEvent) {
+      const target = event.target;
+
+      if (!(target instanceof Node)) {
+        return;
+      }
+
       const root = rootRef.current;
 
-      if (
-        root &&
-        event.target instanceof Node &&
-        !root.contains(event.target)
-      ) {
-        // An outside pointer interaction means the user is moving focus
-        // elsewhere. Closing must not steal focus back from that target.
+      const insideOwnRoot = Boolean(root?.contains(target));
+
+      const insideNestedRoot = Array.from(nestedRootsRef.current).some(
+        (nestedRoot) => nestedRoot.contains(target),
+      );
+
+      if (!insideOwnRoot && !insideNestedRoot) {
         restoreFocusOnCloseRef.current = false;
         setOpen(false);
       }
@@ -218,7 +279,7 @@ export function CommandMenu({
 
       previousFocusRef.current = null;
     };
-  }, [open, setOpen]);
+  }, [open, setOpen, nestedPortalTarget]);
 
   const context: CommandMenuContextValue = {
     open,
@@ -234,6 +295,8 @@ export function CommandMenu({
     matchingCount: Array.from(matchingItems.values()).filter(Boolean).length,
     registerItem,
     unregisterItem,
+    registerNestedRoot,
+    unregisterNestedRoot,
     selectItem,
   };
 
@@ -241,7 +304,7 @@ export function CommandMenu({
     return null;
   }
 
-  return (
+  const menu = (
     <CommandMenuContext.Provider value={context}>
       <div
         {...props}
@@ -255,6 +318,16 @@ export function CommandMenu({
       </div>
     </CommandMenuContext.Provider>
   );
+
+  if (parentContext) {
+    if (!nestedPortalTarget) {
+      return null;
+    }
+
+    return createPortal(menu, nestedPortalTarget);
+  }
+
+  return menu;
 }
 
 export interface CommandMenuInputProps extends Omit<
@@ -352,10 +425,22 @@ export function CommandMenuInput({
     }
   }
 
+  useEffect(() => {
+    if (!context.activeItemId) {
+      return;
+    }
+
+    const activeItem = document.getElementById(context.activeItemId);
+
+    if (activeItem instanceof HTMLElement) {
+      activeItem.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [context.activeItemId]);
+
   return (
     <div className="gt-command-menu__input-wrapper">
       <span className="gt-command-menu__search-icon" aria-hidden="true">
-        âŒ•
+        ⌕
       </span>
 
       <input

@@ -68,6 +68,15 @@
   opacity: 0.8;
 }
 
+/*
+ * The global accessibility foundation suppresses ordinary focus outlines.
+ * Put the visible keyboard focus indicator on the input wrapper instead.
+ */
+.gt-command-menu__input-wrapper:focus-within {
+  outline: 3px solid var(--gt-focus);
+  outline-offset: -3px;
+}
+
 .gt-command-menu__input:focus-visible {
   outline: none;
 }
@@ -159,6 +168,11 @@
 @media (forced-colors: active) {
   .gt-command-menu {
     border: 1px solid CanvasText;
+  }
+
+  .gt-command-menu__input-wrapper:focus-within {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
   }
 
   .gt-command-menu__item--active {

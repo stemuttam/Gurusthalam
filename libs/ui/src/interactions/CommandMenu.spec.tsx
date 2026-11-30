@@ -411,35 +411,54 @@ describe('CommandMenu', () => {
     expect(screen.queryByRole('option', { name: 'Courses' })).toBeNull();
   });
 
-  it('does not include nested command-menu options in parent navigation', () => {
+  it('portals a nested command menu outside the parent listbox', async () => {
     render(
       <CommandMenu defaultOpen>
         <CommandMenuInput aria-label="Parent search" />
+
         <CommandMenuList>
           <CommandMenuItem value="parent-first">Parent first</CommandMenuItem>
-
           <CommandMenuItem value="parent-last">Parent last</CommandMenuItem>
-
-          <div>
-            <CommandMenu defaultOpen>
-              <CommandMenuInput aria-label="Nested search" />
-              <CommandMenuList>
-                <CommandMenuItem value="nested-only">
-                  Nested only
-                </CommandMenuItem>
-              </CommandMenuList>
-            </CommandMenu>
-          </div>
         </CommandMenuList>
+
+        <CommandMenu defaultOpen>
+          <CommandMenuInput aria-label="Nested search" />
+          <CommandMenuList>
+            <CommandMenuItem value="nested-only">Nested only</CommandMenuItem>
+          </CommandMenuList>
+        </CommandMenu>
       </CommandMenu>,
     );
 
     const parentInput = screen.getByRole('combobox', {
       name: 'Parent search',
     });
+
+    const nestedInput = screen.getByRole('combobox', {
+      name: 'Nested search',
+    });
+
+    const parentListboxId = parentInput.getAttribute('aria-controls');
+
+    if (!parentListboxId) {
+      throw new Error(
+        'Parent CommandMenuInput must reference its listbox through aria-controls.',
+      );
+    }
+
+    const parentListbox = document.getElementById(parentListboxId);
+
+    const nestedRoot = nestedInput.closest('[data-command-menu="true"]');
+
+    expect(parentListbox).toBeTruthy();
+    expect(nestedRoot).toBeTruthy();
+    expect(document.body.contains(nestedRoot)).toBe(true);
+    expect(parentListbox?.contains(nestedRoot)).toBe(false);
+
     const nestedOption = screen.getByRole('option', {
       name: 'Nested only',
     });
+
     const parentLast = screen.getByRole('option', {
       name: 'Parent last',
     });
@@ -449,9 +468,187 @@ describe('CommandMenu', () => {
     expect(parentInput.getAttribute('aria-activedescendant')).toBe(
       parentLast.id,
     );
+
     expect(parentInput.getAttribute('aria-activedescendant')).not.toBe(
       nestedOption.id,
     );
+  });
+
+  it('does not close parent menus when interacting with a nested portal', async () => {
+    const parentOpenChange = vi.fn();
+    const childOpenChange = vi.fn();
+
+    render(
+      <CommandMenu defaultOpen onOpenChange={parentOpenChange}>
+        <CommandMenuInput aria-label="Parent search" />
+
+        <CommandMenuList>
+          <CommandMenuItem value="parent">Parent command</CommandMenuItem>
+        </CommandMenuList>
+
+        <CommandMenu defaultOpen onOpenChange={childOpenChange}>
+          <CommandMenuInput aria-label="Nested search" />
+
+          <CommandMenuList>
+            <CommandMenuItem value="nested">Nested command</CommandMenuItem>
+          </CommandMenuList>
+        </CommandMenu>
+      </CommandMenu>,
+    );
+
+    const nestedInput = screen.getByRole('combobox', {
+      name: 'Nested search',
+    });
+
+    fireEvent.pointerDown(nestedInput);
+
+    expect(
+      screen.getByRole('combobox', { name: 'Parent search' }),
+    ).toBeTruthy();
+    expect(nestedInput).toBeTruthy();
+
+    expect(parentOpenChange).not.toHaveBeenCalled();
+    expect(childOpenChange).not.toHaveBeenCalled();
+  });
+
+  it('closes a nested menu on an outside pointer interaction without closing its parent', () => {
+    const parentOpenChange = vi.fn();
+    const childOpenChange = vi.fn();
+
+    render(
+      <>
+        <button type="button">Outside control</button>
+
+        <CommandMenu defaultOpen onOpenChange={parentOpenChange}>
+          <CommandMenuInput aria-label="Parent search" />
+
+          <CommandMenuList>
+            <CommandMenuItem value="parent">Parent command</CommandMenuItem>
+          </CommandMenuList>
+
+          <CommandMenu defaultOpen onOpenChange={childOpenChange}>
+            <CommandMenuInput aria-label="Nested search" />
+
+            <CommandMenuList>
+              <CommandMenuItem value="nested">Nested command</CommandMenuItem>
+            </CommandMenuList>
+          </CommandMenu>
+        </CommandMenu>
+      </>,
+    );
+
+    fireEvent.pointerDown(
+      screen.getByRole('button', { name: 'Outside control' }),
+    );
+
+    expect(
+      screen.queryByRole('combobox', { name: 'Nested search' }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('combobox', { name: 'Parent search' }),
+    ).toBeNull();
+
+    expect(childOpenChange).toHaveBeenCalledWith(false);
+    expect(parentOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('keeps deeply nested portal interactions inside every ancestor menu', () => {
+    const rootOpenChange = vi.fn();
+    const middleOpenChange = vi.fn();
+
+    render(
+      <CommandMenu defaultOpen onOpenChange={rootOpenChange}>
+        <CommandMenuInput aria-label="Root search" />
+
+        <CommandMenuList>
+          <CommandMenuItem value="root">Root command</CommandMenuItem>
+        </CommandMenuList>
+
+        <CommandMenu defaultOpen onOpenChange={middleOpenChange}>
+          <CommandMenuInput aria-label="Middle search" />
+
+          <CommandMenuList>
+            <CommandMenuItem value="middle">Middle command</CommandMenuItem>
+          </CommandMenuList>
+
+          <CommandMenu defaultOpen>
+            <CommandMenuInput aria-label="Deep search" />
+
+            <CommandMenuList>
+              <CommandMenuItem value="deep">Deep command</CommandMenuItem>
+            </CommandMenuList>
+          </CommandMenu>
+        </CommandMenu>
+      </CommandMenu>,
+    );
+
+    const deepInput = screen.getByRole('combobox', {
+      name: 'Deep search',
+    });
+
+    fireEvent.pointerDown(deepInput);
+
+    expect(screen.getByRole('combobox', { name: 'Root search' })).toBeTruthy();
+    expect(
+      screen.getByRole('combobox', { name: 'Middle search' }),
+    ).toBeTruthy();
+    expect(deepInput).toBeTruthy();
+
+    expect(rootOpenChange).not.toHaveBeenCalled();
+    expect(middleOpenChange).not.toHaveBeenCalled();
+  });
+  it('closes only the nested menu on Escape and restores focus to its parent input', () => {
+    const parentOpenChange = vi.fn();
+    const childOpenChange = vi.fn();
+
+    render(
+      <CommandMenu defaultOpen onOpenChange={parentOpenChange}>
+        <CommandMenuInput aria-label="Parent search" />
+
+        <CommandMenuList>
+          <CommandMenuItem value="parent">Parent command</CommandMenuItem>
+        </CommandMenuList>
+
+        <CommandMenu defaultOpen onOpenChange={childOpenChange}>
+          <CommandMenuInput aria-label="Nested search" />
+
+          <CommandMenuList>
+            <CommandMenuItem value="nested">Nested command</CommandMenuItem>
+          </CommandMenuList>
+        </CommandMenu>
+      </CommandMenu>,
+    );
+
+    const parentInput = screen.getByRole('combobox', {
+      name: 'Parent search',
+    });
+
+    const nestedInput = screen.getByRole('combobox', {
+      name: 'Nested search',
+    });
+
+    expect(nestedInput).toBeTruthy();
+
+    fireEvent.keyDown(nestedInput, {
+      key: 'Escape',
+    });
+
+    expect(
+      screen.queryByRole('combobox', {
+        name: 'Nested search',
+      }),
+    ).toBeNull();
+
+    expect(
+      screen.getByRole('combobox', {
+        name: 'Parent search',
+      }),
+    ).toBe(parentInput);
+
+    expect(document.activeElement).toBe(parentInput);
+
+    expect(childOpenChange).toHaveBeenCalledWith(false);
+    expect(parentOpenChange).not.toHaveBeenCalled();
   });
 
   it('selects the active command with Enter', () => {

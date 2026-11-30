@@ -1,4 +1,4 @@
-import { useState, type HTMLAttributes } from 'react';
+import { useEffect, useState, type HTMLAttributes } from 'react';
 
 export type PaginationItem = number | 'start-ellipsis' | 'end-ellipsis';
 
@@ -29,12 +29,16 @@ export interface PaginationProps extends HTMLAttributes<HTMLElement> {
   lastLabel?: string;
 }
 
-function normalizePage(page: number, totalPages: number): number {
-  if (totalPages <= 0) {
-    return 1;
+function normalizeTotalPages(totalPages: number): number {
+  if (!Number.isFinite(totalPages)) {
+    return 0;
   }
 
-  if (!Number.isFinite(page)) {
+  return Math.max(0, Math.floor(totalPages));
+}
+
+function normalizePage(page: number, totalPages: number): number {
+  if (totalPages <= 0 || !Number.isFinite(page)) {
     return 1;
   }
 
@@ -63,7 +67,7 @@ export function getPaginationItems(
   siblingCount = 1,
   boundaryCount = 1,
 ): PaginationItem[] {
-  const total = Math.max(0, Math.floor(totalPages));
+  const total = normalizeTotalPages(totalPages);
 
   if (total === 0) {
     return [];
@@ -73,7 +77,13 @@ export function getPaginationItems(
   const siblings = normalizeCount(siblingCount);
   const boundaries = normalizeCount(boundaryCount);
 
+  // With no boundaries or siblings, show only the current page.
+  if (boundaries === 0 && siblings === 0) {
+    return [current];
+  }
+
   const startPages = range(1, Math.min(boundaries, total));
+
   const endPages = range(
     Math.max(total - boundaries + 1, boundaries + 1),
     total,
@@ -124,21 +134,30 @@ export function Pagination({
   firstLabel = 'First',
   lastLabel = 'Last',
   className,
+  'aria-label': ariaLabelAttribute,
+  'aria-labelledby': ariaLabelledByAttribute,
   ...props
 }: PaginationProps) {
+  const safeTotalPages = normalizeTotalPages(totalPages);
+  const isControlled = page !== undefined;
+
   const [internalPage, setInternalPage] = useState(() =>
-    normalizePage(defaultPage, totalPages),
+    normalizePage(defaultPage, safeTotalPages),
   );
 
-  const safeTotalPages = Number.isFinite(totalPages)
-    ? Math.max(0, Math.floor(totalPages))
-    : 0;
-
-  const isControlled = page !== undefined;
   const currentPage = normalizePage(
     isControlled ? page : internalPage,
     safeTotalPages,
   );
+
+  // Keep uncontrolled state synchronized when the available page range changes.
+  // This prevents a previously selected page from reappearing if totalPages
+  // decreases and subsequently increases.
+  useEffect(() => {
+    if (!isControlled && internalPage !== currentPage) {
+      setInternalPage(currentPage);
+    }
+  }, [currentPage, internalPage, isControlled]);
 
   if (safeTotalPages === 0) {
     return null;
@@ -171,7 +190,14 @@ export function Pagination({
   const isLastPage = currentPage === safeTotalPages;
 
   return (
-    <nav {...props} className={classes} aria-label={ariaLabel}>
+    <nav
+      {...props}
+      className={classes}
+      aria-label={
+        ariaLabelAttribute ?? (ariaLabelledByAttribute ? undefined : ariaLabel)
+      }
+      aria-labelledby={ariaLabelledByAttribute}
+    >
       <ul className="gt-pagination__list">
         {showFirstLast && (
           <li className="gt-pagination__item">
@@ -205,7 +231,7 @@ export function Pagination({
           </button>
         </li>
 
-        {items.map((item, index) => {
+        {items.map((item) => {
           if (typeof item !== 'number') {
             return (
               <li className="gt-pagination__item" key={item} aria-hidden="true">
@@ -217,7 +243,7 @@ export function Pagination({
           const isCurrentPage = item === currentPage;
 
           return (
-            <li className="gt-pagination__item" key={`page-${item}-${index}`}>
+            <li className="gt-pagination__item" key={`page-${item}`}>
               <button
                 type="button"
                 className={[

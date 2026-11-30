@@ -46,7 +46,7 @@ const TYPEAHEAD_RESET_MS = 500;
 function getEnabledMenuItems(container: HTMLElement) {
   return Array.from(
     container.querySelectorAll<HTMLElement>(MENU_ITEM_SELECTOR),
-  );
+  ).filter((item) => item.closest('[role="menu"]') === container);
 }
 
 export interface DropdownMenuProps extends HTMLAttributes<HTMLDivElement> {
@@ -79,8 +79,8 @@ export function DropdownMenu({
   function scheduleCloseAfterTab() {
     cancelScheduledClose();
 
-    // Allow the browser's native Tab or Shift+Tab action to move focus
-    // before the currently focused menu item is removed from the DOM.
+    // Preserve the browser's native Tab/Shift+Tab focus movement before
+    // removing the currently focused menu item from the document.
     closeTimerRef.current = setTimeout(() => {
       closeTimerRef.current = null;
       setOpen(false);
@@ -103,13 +103,17 @@ export function DropdownMenu({
       return;
     }
 
-    const items = rootRef.current ? getEnabledMenuItems(rootRef.current) : [];
+    // Resolve this menu by its own ID. Do not search the root indiscriminately:
+    // nested DropdownMenu instances may render their own menu items below it.
+    const menu = document.getElementById(menuId);
+    const ownedMenu = menu && rootRef.current?.contains(menu) ? menu : null;
 
+    const items = ownedMenu ? getEnabledMenuItems(ownedMenu) : [];
     const target = position === 'first' ? items[0] : items[items.length - 1];
 
     pendingFocusRef.current = null;
     target?.focus();
-  }, [open]);
+  }, [menuId, open]);
 
   useEffect(() => {
     if (!open) {
@@ -121,11 +125,7 @@ export function DropdownMenu({
         event.target instanceof Node &&
         !rootRef.current?.contains(event.target)
       ) {
-        if (closeTimerRef.current !== null) {
-          clearTimeout(closeTimerRef.current);
-          closeTimerRef.current = null;
-        }
-
+        cancelScheduledClose();
         pendingFocusRef.current = null;
         setOpen(false);
       }
@@ -140,10 +140,7 @@ export function DropdownMenu({
 
   useEffect(() => {
     return () => {
-      if (closeTimerRef.current !== null) {
-        clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
+      cancelScheduledClose();
     };
   }, []);
 
@@ -262,6 +259,10 @@ export function DropdownMenuContent({
       return;
     }
 
+    // A nested menu owns its keyboard interaction. Without this boundary,
+    // bubbled keys can also move focus in or dismiss an ancestor menu.
+    event.stopPropagation();
+
     const items = getEnabledMenuItems(event.currentTarget);
     const currentIndex = items.indexOf(document.activeElement as HTMLElement);
 
@@ -274,6 +275,7 @@ export function DropdownMenuContent({
     }
 
     if (event.key === 'Tab') {
+      // Do not prevent the native browser focus movement.
       context.scheduleCloseAfterTab();
       return;
     }
@@ -318,9 +320,6 @@ export function DropdownMenuContent({
         nextBuffer.length > 1 &&
         [...nextBuffer].every((character) => character === firstCharacter);
 
-      // charAt(0) always returns a string, including for an empty string.
-      // This avoids the string | undefined type produced by nextBuffer[0]
-      // when noUncheckedIndexedAccess is enabled.
       typeaheadBufferRef.current = repeatedCharacter
         ? firstCharacter
         : nextBuffer;

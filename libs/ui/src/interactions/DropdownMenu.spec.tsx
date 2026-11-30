@@ -342,4 +342,98 @@ describe('DropdownMenu', () => {
     expect(onSelect).not.toHaveBeenCalled();
     expect(screen.getByRole('menu')).toBeTruthy();
   });
+
+  it('keeps nested menu keyboard navigation isolated from its parent', () => {
+    render(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>Parent actions</DropdownMenuTrigger>
+
+        <DropdownMenuContent>
+          <DropdownMenuItem>Parent action</DropdownMenuItem>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger>Nested actions</DropdownMenuTrigger>
+
+            <DropdownMenuContent>
+              <DropdownMenuItem>Nested first action</DropdownMenuItem>
+              <DropdownMenuItem>Nested second action</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Nested actions' }));
+
+    const nestedMenu = screen.getAllByRole('menu')[1];
+
+    if (!nestedMenu) {
+      throw new Error('Expected the nested dropdown menu to be rendered.');
+    }
+    const nestedFirstItem = screen.getByRole('menuitem', {
+      name: 'Nested first action',
+    });
+    const nestedSecondItem = screen.getByRole('menuitem', {
+      name: 'Nested second action',
+    });
+
+    nestedFirstItem.focus();
+    fireEvent.keyDown(nestedFirstItem, { key: 'ArrowDown' });
+
+    expect(document.activeElement).toBe(nestedSecondItem);
+    expect(screen.getByRole('menuitem', { name: 'Parent action' })).not.toBe(
+      document.activeElement,
+    );
+  });
+
+  it('closes only the nested menu when Escape is pressed inside it', () => {
+    render(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>Parent actions</DropdownMenuTrigger>
+
+        <DropdownMenuContent>
+          <DropdownMenuItem>Parent action</DropdownMenuItem>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger>Nested actions</DropdownMenuTrigger>
+
+            <DropdownMenuContent>
+              <DropdownMenuItem>Nested action</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    const nestedTrigger = screen.getByRole('button', {
+      name: 'Nested actions',
+    });
+
+    fireEvent.click(nestedTrigger);
+
+    const nestedMenus = screen.getAllByRole('menu');
+
+    expect(nestedMenus).toHaveLength(2);
+
+    const nestedMenu = nestedMenus[1];
+
+    if (!nestedMenu) {
+      throw new Error('Expected the nested dropdown menu to be rendered.');
+    }
+
+    const nestedItem = screen.getByRole('menuitem', {
+      name: 'Nested action',
+    });
+
+    expect(nestedItem.closest('[role="menu"]')).toBe(nestedMenu);
+
+    fireEvent.keyDown(nestedItem, { key: 'Escape' });
+
+    expect(screen.getAllByRole('menu')).toHaveLength(1);
+    expect(document.activeElement).toBe(nestedTrigger);
+
+    expect(
+      screen.getByRole('menuitem', { name: 'Parent action' }),
+    ).toBeTruthy();
+  });
 });

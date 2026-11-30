@@ -8,8 +8,8 @@ import {
   useState,
   type HTMLAttributes,
   type InputHTMLAttributes,
-  type ReactNode,
   type KeyboardEvent,
+  type ReactNode,
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -33,6 +33,8 @@ interface CommandMenuContextValue {
 
 const CommandMenuContext = createContext<CommandMenuContextValue | null>(null);
 
+const COMMAND_ITEM_SELECTOR = '[data-command-item="true"]:not(:disabled)';
+
 function useCommandMenuContext(componentName: string) {
   const context = useContext(CommandMenuContext);
 
@@ -41,6 +43,36 @@ function useCommandMenuContext(componentName: string) {
   }
 
   return context;
+}
+
+/**
+ * Returns only enabled options owned by the supplied listbox.
+ *
+ * Nested CommandMenu instances may exist inside a parent menu's DOM tree.
+ * An option is owned by this listbox only when this listbox is its closest
+ * listbox ancestor.
+ */
+function getEnabledCommandItems(
+  root: HTMLDivElement | null,
+  listId: string,
+): HTMLButtonElement[] {
+  if (!root) {
+    return [];
+  }
+
+  const listbox = document.getElementById(listId);
+
+  if (
+    !(listbox instanceof HTMLDivElement) ||
+    !root.contains(listbox) ||
+    listbox.getAttribute('role') !== 'listbox'
+  ) {
+    return [];
+  }
+
+  return Array.from(
+    listbox.querySelectorAll<HTMLButtonElement>(COMMAND_ITEM_SELECTOR),
+  ).filter((item) => item.closest('[role="listbox"]') === listbox);
 }
 
 export interface CommandMenuProps extends HTMLAttributes<HTMLDivElement> {
@@ -115,17 +147,22 @@ export function CommandMenu({
     });
   }, []);
 
-  const unregisterItem = useCallback((itemId: string) => {
-    setMatchingItems((current) => {
-      if (!current.has(itemId)) {
-        return current;
-      }
+  const unregisterItem = useCallback(
+    (itemId: string) => {
+      setMatchingItems((current) => {
+        if (!current.has(itemId)) {
+          return current;
+        }
 
-      const next = new Map(current);
-      next.delete(itemId);
-      return next;
-    });
-  }, []);
+        const next = new Map(current);
+        next.delete(itemId);
+        return next;
+      });
+
+      setActiveItemId((current) => (current === itemId ? null : current));
+    },
+    [setActiveItemId],
+  );
 
   const selectItem = useCallback(() => {
     onSelect?.();
@@ -161,8 +198,8 @@ export function CommandMenu({
         event.target instanceof Node &&
         !root.contains(event.target)
       ) {
-        // The user has deliberately moved to another target.
-        // Do not restore focus to the element that opened the menu.
+        // An outside pointer interaction means the user is moving focus
+        // elsewhere. Closing must not steal focus back from that target.
         restoreFocusOnCloseRef.current = false;
         setOpen(false);
       }
@@ -245,13 +282,17 @@ export function CommandMenuInput({
       return;
     }
 
-    const items = Array.from(
-      context.rootRef.current?.querySelectorAll<HTMLButtonElement>(
-        '[data-command-item="true"]:not(:disabled)',
-      ) ?? [],
+    const items = getEnabledCommandItems(
+      context.rootRef.current,
+      context.listId,
     );
 
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (
+      event.key === 'ArrowDown' ||
+      event.key === 'ArrowUp' ||
+      event.key === 'Home' ||
+      event.key === 'End'
+    ) {
       if (items.length === 0) {
         return;
       }
@@ -262,12 +303,28 @@ export function CommandMenuInput({
         (item) => item.id === context.activeItemId,
       );
 
-      const nextIndex =
-        event.key === 'ArrowDown'
-          ? (currentIndex + 1) % items.length
-          : currentIndex <= 0
-            ? items.length - 1
-            : currentIndex - 1;
+      let nextIndex: number;
+
+      switch (event.key) {
+        case 'Home':
+          nextIndex = 0;
+          break;
+
+        case 'End':
+          nextIndex = items.length - 1;
+          break;
+
+        case 'ArrowDown':
+          nextIndex = (currentIndex + 1) % items.length;
+          break;
+
+        case 'ArrowUp':
+          nextIndex = currentIndex <= 0 ? items.length - 1 : currentIndex - 1;
+          break;
+
+        default:
+          return;
+      }
 
       const nextItem = items[nextIndex];
 
@@ -298,7 +355,7 @@ export function CommandMenuInput({
   return (
     <div className="gt-command-menu__input-wrapper">
       <span className="gt-command-menu__search-icon" aria-hidden="true">
-        ⌕
+        âŒ•
       </span>
 
       <input
@@ -418,11 +475,10 @@ export function CommandMenuItem({
   const context = useCommandMenuContext('CommandMenuItem');
   const id = useId();
 
+  const normalizedQuery = context.query.trim().toLocaleLowerCase();
   const matches =
-    context.query.trim().length === 0 ||
-    value
-      .toLocaleLowerCase()
-      .includes(context.query.trim().toLocaleLowerCase());
+    normalizedQuery.length === 0 ||
+    value.toLocaleLowerCase().includes(normalizedQuery);
 
   useEffect(() => {
     context.registerItem(id, matches);

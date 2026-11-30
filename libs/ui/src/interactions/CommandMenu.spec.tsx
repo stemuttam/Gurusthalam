@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -100,7 +101,7 @@ describe('CommandMenu', () => {
     expect(screen.getByRole('option', { name: 'Courses' })).toBeTruthy();
   });
 
-  it('renders the visual separator without exposing it as a listbox child', () => {
+  it('renders the visual separator as presentational and hidden from assistive technology', () => {
     renderCommandMenu();
 
     const listbox = screen.getByRole('listbox');
@@ -149,7 +150,7 @@ describe('CommandMenu', () => {
     );
   });
 
-  it('keeps the empty-results status outside the listbox accessibility structure', async () => {
+  it('keeps the empty-results status outside the listbox', async () => {
     renderCommandMenu();
 
     fireEvent.change(screen.getByRole('combobox'), {
@@ -159,7 +160,6 @@ describe('CommandMenu', () => {
     const status = await screen.findByRole('status');
     const listbox = screen.getByRole('listbox');
 
-    expect(status).toBeTruthy();
     expect(status.getAttribute('aria-live')).toBe('polite');
     expect(status.getAttribute('aria-atomic')).toBe('true');
     expect(listbox.contains(status)).toBe(false);
@@ -170,10 +170,7 @@ describe('CommandMenu', () => {
 
     const input = screen.getByRole('combobox');
 
-    fireEvent.change(input, {
-      target: { value: 'not-a-command' },
-    });
-
+    fireEvent.change(input, { target: { value: 'not-a-command' } });
     expect(await screen.findByRole('status')).toBeTruthy();
 
     fireEvent.change(input, { target: { value: '' } });
@@ -235,18 +232,81 @@ describe('CommandMenu', () => {
     expect(input.getAttribute('aria-activedescendant')).toBe(settings.id);
   });
 
+  it('wraps ArrowDown from the last enabled command to the first', () => {
+    renderCommandMenu();
+
+    const input = screen.getByRole('combobox');
+    const dashboard = screen.getByRole('option', { name: 'Dashboard' });
+
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+
+    expect(input.getAttribute('aria-activedescendant')).toBe(dashboard.id);
+  });
+
+  it('moves to the first enabled command with Home', () => {
+    renderCommandMenu();
+
+    const input = screen.getByRole('combobox');
+    const dashboard = screen.getByRole('option', { name: 'Dashboard' });
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'Home' });
+
+    expect(input.getAttribute('aria-activedescendant')).toBe(dashboard.id);
+    expect(dashboard.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('moves to the last enabled command with End', () => {
+    renderCommandMenu();
+
+    const input = screen.getByRole('combobox');
+    const settings = screen.getByRole('option', { name: 'Settings' });
+
+    fireEvent.keyDown(input, { key: 'Home' });
+    fireEvent.keyDown(input, { key: 'End' });
+
+    expect(input.getAttribute('aria-activedescendant')).toBe(settings.id);
+    expect(settings.getAttribute('aria-selected')).toBe('true');
+  });
+
   it('does not include disabled commands in keyboard navigation', () => {
     renderCommandMenu();
 
     const input = screen.getByRole('combobox');
+    const archived = screen.getByRole('option', { name: 'Archived' });
 
-    fireEvent.keyDown(input, { key: 'ArrowDown' });
-    fireEvent.keyDown(input, { key: 'ArrowDown' });
-    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'End' });
 
-    expect(input.getAttribute('aria-activedescendant')).not.toBe(
-      screen.getByRole('option', { name: 'Archived' }).id,
+    expect(input.getAttribute('aria-activedescendant')).not.toBe(archived.id);
+  });
+
+  it('does not prevent navigation keys when there are no enabled commands', () => {
+    render(
+      <CommandMenu defaultOpen>
+        <CommandMenuInput />
+        <CommandMenuList>
+          <CommandMenuItem value="disabled" disabled>
+            Disabled command
+          </CommandMenuItem>
+        </CommandMenuList>
+      </CommandMenu>,
     );
+
+    const input = screen.getByRole('combobox');
+
+    for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End']) {
+      const event = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+      });
+
+      input.dispatchEvent(event);
+
+      expect(event.defaultPrevented).toBe(false);
+    }
   });
 
   it('clears the active descendant when filtering removes the active option', () => {
@@ -259,9 +319,7 @@ describe('CommandMenu', () => {
 
     expect(input.getAttribute('aria-activedescendant')).toBe(dashboard.id);
 
-    fireEvent.change(input, {
-      target: { value: 'course' },
-    });
+    fireEvent.change(input, { target: { value: 'course' } });
 
     expect(input.getAttribute('aria-activedescendant')).toBeNull();
     expect(screen.getByRole('option', { name: 'Courses' })).toBeTruthy();
@@ -311,6 +369,91 @@ describe('CommandMenu', () => {
     ).toBe('false');
   });
 
+  it('clears the active descendant when the active item is unmounted', async () => {
+    function DynamicMenu() {
+      const [showCourses, setShowCourses] = useState(true);
+
+      return (
+        <>
+          <button type="button" onClick={() => setShowCourses(false)}>
+            Remove courses
+          </button>
+
+          <CommandMenu defaultOpen>
+            <CommandMenuInput aria-label="Search commands" />
+            <CommandMenuList>
+              <CommandMenuItem value="dashboard">Dashboard</CommandMenuItem>
+              {showCourses ? (
+                <CommandMenuItem value="courses">Courses</CommandMenuItem>
+              ) : null}
+            </CommandMenuList>
+          </CommandMenu>
+        </>
+      );
+    }
+
+    render(<DynamicMenu />);
+
+    const input = screen.getByRole('combobox');
+    const courses = screen.getByRole('option', { name: 'Courses' });
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+
+    expect(input.getAttribute('aria-activedescendant')).toBe(courses.id);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove courses' }));
+
+    await waitFor(() => {
+      expect(input.getAttribute('aria-activedescendant')).toBeNull();
+    });
+
+    expect(screen.queryByRole('option', { name: 'Courses' })).toBeNull();
+  });
+
+  it('does not include nested command-menu options in parent navigation', () => {
+    render(
+      <CommandMenu defaultOpen>
+        <CommandMenuInput aria-label="Parent search" />
+        <CommandMenuList>
+          <CommandMenuItem value="parent-first">Parent first</CommandMenuItem>
+
+          <CommandMenuItem value="parent-last">Parent last</CommandMenuItem>
+
+          <div>
+            <CommandMenu defaultOpen>
+              <CommandMenuInput aria-label="Nested search" />
+              <CommandMenuList>
+                <CommandMenuItem value="nested-only">
+                  Nested only
+                </CommandMenuItem>
+              </CommandMenuList>
+            </CommandMenu>
+          </div>
+        </CommandMenuList>
+      </CommandMenu>,
+    );
+
+    const parentInput = screen.getByRole('combobox', {
+      name: 'Parent search',
+    });
+    const nestedOption = screen.getByRole('option', {
+      name: 'Nested only',
+    });
+    const parentLast = screen.getByRole('option', {
+      name: 'Parent last',
+    });
+
+    fireEvent.keyDown(parentInput, { key: 'End' });
+
+    expect(parentInput.getAttribute('aria-activedescendant')).toBe(
+      parentLast.id,
+    );
+    expect(parentInput.getAttribute('aria-activedescendant')).not.toBe(
+      nestedOption.id,
+    );
+  });
+
   it('selects the active command with Enter', () => {
     const onSelect = vi.fn();
 
@@ -341,14 +484,32 @@ describe('CommandMenu', () => {
     expect(screen.getByRole('combobox')).toBeTruthy();
   });
 
-  it('closes on Escape', () => {
+  it('allows the consumer to prevent built-in keyboard handling', () => {
+    render(
+      <CommandMenu defaultOpen>
+        <CommandMenuInput
+          aria-label="Search commands"
+          onKeyDown={(event) => event.preventDefault()}
+        />
+        <CommandMenuList>
+          <CommandMenuItem value="dashboard">Dashboard</CommandMenuItem>
+        </CommandMenuList>
+      </CommandMenu>,
+    );
+
+    const input = screen.getByRole('combobox');
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+
+    expect(input.getAttribute('aria-activedescendant')).toBeNull();
+  });
+
+  it('closes on Escape and notifies the owner', () => {
     const onOpenChange = vi.fn();
 
     renderCommandMenu({ onOpenChange });
 
-    fireEvent.keyDown(screen.getByRole('combobox'), {
-      key: 'Escape',
-    });
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Escape' });
 
     expect(screen.queryByRole('combobox')).toBeNull();
     expect(onOpenChange).toHaveBeenCalledWith(false);
@@ -509,7 +670,41 @@ describe('CommandMenu', () => {
     expect(secondCallback).toHaveBeenCalledWith(false);
   });
 
-  it('does not restore focus to the previous element after an outside pointer interaction', async () => {
+  it('restores focus to the previously focused element after Escape', async () => {
+    renderCommandMenu();
+
+    const outsideControl = screen.getByRole('button', {
+      name: 'Outside control',
+    });
+
+    outsideControl.focus();
+
+    // Reopen in a fresh render so the outside control is the previous focus.
+    const { unmount } = render(
+      <CommandMenu defaultOpen>
+        <CommandMenuInput aria-label="Search commands" />
+        <CommandMenuList>
+          <CommandMenuItem value="dashboard">Dashboard</CommandMenuItem>
+        </CommandMenuList>
+      </CommandMenu>,
+    );
+
+    const input = screen.getAllByRole('combobox').at(-1);
+
+    if (!input) {
+      throw new Error('Expected the command menu search input to be rendered.');
+    }
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+
+    await waitFor(() => {
+      expect(document.activeElement).toBe(outsideControl);
+    });
+
+    unmount();
+  });
+
+  it('does not restore focus to the previous element after an outside pointer interaction', () => {
     renderCommandMenu();
 
     const input = screen.getByRole('combobox');
@@ -545,9 +740,7 @@ describe('CommandMenu', () => {
       </CommandMenu>,
     );
 
-    fireEvent.keyDown(screen.getByRole('combobox'), {
-      key: 'Escape',
-    });
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Escape' });
 
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(screen.getByRole('combobox')).toBeTruthy();
@@ -574,8 +767,54 @@ describe('CommandMenu', () => {
     );
 
     expect(screen.getByRole('combobox').className).toContain('custom-input');
-
     expect(screen.getByTestId('custom-item')).toBeTruthy();
+  });
+
+  it('calls the item-level and menu-level selection callbacks exactly once', () => {
+    const onItemSelect = vi.fn();
+    const onMenuSelect = vi.fn();
+
+    render(
+      <CommandMenu defaultOpen onSelect={onMenuSelect}>
+        <CommandMenuInput />
+        <CommandMenuList>
+          <CommandMenuItem value="dashboard" onSelect={onItemSelect}>
+            Dashboard
+          </CommandMenuItem>
+        </CommandMenuList>
+      </CommandMenu>,
+    );
+
+    fireEvent.click(screen.getByRole('option', { name: 'Dashboard' }));
+
+    expect(onItemSelect).toHaveBeenCalledTimes(1);
+    expect(onMenuSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not call selection callbacks when an item click is prevented', () => {
+    const onItemSelect = vi.fn();
+    const onMenuSelect = vi.fn();
+
+    render(
+      <CommandMenu defaultOpen onSelect={onMenuSelect}>
+        <CommandMenuInput />
+        <CommandMenuList>
+          <CommandMenuItem
+            value="dashboard"
+            onSelect={onItemSelect}
+            onClick={(event) => event.preventDefault()}
+          >
+            Dashboard
+          </CommandMenuItem>
+        </CommandMenuList>
+      </CommandMenu>,
+    );
+
+    fireEvent.click(screen.getByRole('option', { name: 'Dashboard' }));
+
+    expect(onItemSelect).not.toHaveBeenCalled();
+    expect(onMenuSelect).not.toHaveBeenCalled();
+    expect(screen.getByRole('combobox')).toBeTruthy();
   });
 
   it('notifies the owner when a command is selected', () => {

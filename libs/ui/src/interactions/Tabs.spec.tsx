@@ -1,6 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-
+import { useState } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './Tabs.js';
 
 describe('Tabs', () => {
@@ -50,7 +50,9 @@ describe('Tabs', () => {
     renderTabs();
 
     const overview = screen.getByRole('tab', { name: 'Overview' });
-    overview.focus();
+    act(() => {
+      overview.focus();
+    });
 
     fireEvent.keyDown(overview, { key: 'ArrowRight' });
 
@@ -69,7 +71,9 @@ describe('Tabs', () => {
     renderTabs();
 
     const overview = screen.getByRole('tab', { name: 'Overview' });
-    overview.focus();
+    act(() => {
+      overview.focus();
+    });
 
     fireEvent.keyDown(overview, { key: 'End' });
 
@@ -133,7 +137,9 @@ describe('Tabs', () => {
     expect(list.getAttribute('aria-orientation')).toBe('vertical');
 
     const overview = screen.getByRole('tab', { name: 'Overview' });
-    overview.focus();
+    act(() => {
+      overview.focus();
+    });
 
     fireEvent.keyDown(overview, { key: 'ArrowDown' });
 
@@ -158,7 +164,9 @@ describe('Tabs', () => {
     const overview = screen.getByRole('tab', { name: 'Overview' });
     const lessons = screen.getByRole('tab', { name: 'Lessons' });
 
-    overview.focus();
+    act(() => {
+      overview.focus();
+    });
     fireEvent.keyDown(overview, { key: 'ArrowRight' });
 
     expect(document.activeElement).toBe(lessons);
@@ -207,13 +215,233 @@ describe('Tabs', () => {
     );
 
     const overview = screen.getByRole('tab', { name: 'Overview' });
-    overview.focus();
+    act(() => {
+      overview.focus();
+    });
 
     fireEvent.keyDown(overview, { key: 'ArrowRight' });
 
     expect(document.activeElement).toBe(
       screen.getByRole('tab', { name: 'Lessons' }),
     );
+  });
+
+  it('keeps roving tab stops independent across multiple tablists', () => {
+    render(
+      <Tabs defaultValue="shared-disabled">
+        <TabsList label="First navigation">
+          <TabsTrigger value="shared-disabled" disabled>
+            First disabled
+          </TabsTrigger>
+          <TabsTrigger value="first-enabled">First enabled</TabsTrigger>
+          <TabsTrigger value="first-other">First other</TabsTrigger>
+        </TabsList>
+
+        <TabsList label="Second navigation">
+          <TabsTrigger value="shared-disabled" disabled>
+            Second disabled
+          </TabsTrigger>
+          <TabsTrigger value="second-enabled">Second enabled</TabsTrigger>
+          <TabsTrigger value="second-other">Second other</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="shared-disabled">Shared panel</TabsContent>
+      </Tabs>,
+    );
+
+    expect(
+      screen
+        .getByRole('tab', { name: 'First enabled' })
+        .getAttribute('tabindex'),
+    ).toBe('0');
+
+    expect(
+      screen
+        .getByRole('tab', { name: 'Second enabled' })
+        .getAttribute('tabindex'),
+    ).toBe('0');
+
+    expect(
+      screen.getByRole('tab', { name: 'First other' }).getAttribute('tabindex'),
+    ).toBe('-1');
+
+    expect(
+      screen
+        .getByRole('tab', { name: 'Second other' })
+        .getAttribute('tabindex'),
+    ).toBe('-1');
+  });
+
+  it('moves focus to the nearest enabled tab when the focused tab is removed', () => {
+    const renderTree = (includeLessons: boolean) => (
+      <Tabs defaultValue="overview">
+        <TabsList label="Course sections">
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+
+          {includeLessons ? (
+            <TabsTrigger value="lessons">Lessons</TabsTrigger>
+          ) : null}
+
+          <TabsTrigger value="resources">Resources</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview">Overview panel</TabsContent>
+        <TabsContent value="resources">Resources panel</TabsContent>
+      </Tabs>
+    );
+
+    const { rerender } = render(renderTree(true));
+
+    const lessons = screen.getByRole('tab', { name: 'Lessons' });
+    act(() => {
+      lessons.focus();
+    });
+
+    expect(document.activeElement).toBe(lessons);
+
+    rerender(renderTree(false));
+
+    expect(document.activeElement).toBe(
+      screen.getByRole('tab', { name: 'Resources' }),
+    );
+  });
+
+  it('moves focus when the currently focused tab becomes disabled', () => {
+    const renderTree = (lessonsDisabled: boolean) => (
+      <Tabs defaultValue="overview">
+        <TabsList label="Course sections">
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+
+          <TabsTrigger value="lessons" disabled={lessonsDisabled}>
+            Lessons
+          </TabsTrigger>
+
+          <TabsTrigger value="resources">Resources</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview">Overview panel</TabsContent>
+        <TabsContent value="resources">Resources panel</TabsContent>
+      </Tabs>
+    );
+
+    const { rerender } = render(renderTree(false));
+
+    const lessons = screen.getByRole('tab', { name: 'Lessons' });
+    act(() => {
+      lessons.focus();
+    });
+
+    expect(document.activeElement).toBe(lessons);
+
+    rerender(renderTree(true));
+
+    expect(document.activeElement).toBe(
+      screen.getByRole('tab', { name: 'Resources' }),
+    );
+  });
+
+  it('preserves focus on an existing tab when another tab is inserted', () => {
+    const renderTree = (includeIntroduction: boolean) => (
+      <Tabs defaultValue="overview">
+        <TabsList label="Course sections">
+          {includeIntroduction ? (
+            <TabsTrigger value="introduction">Introduction</TabsTrigger>
+          ) : null}
+
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="lessons">Lessons</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview">Overview panel</TabsContent>
+        <TabsContent value="lessons">Lessons panel</TabsContent>
+      </Tabs>
+    );
+
+    const { rerender } = render(renderTree(false));
+
+    const lessons = screen.getByRole('tab', { name: 'Lessons' });
+    act(() => {
+      lessons.focus();
+    });
+
+    rerender(renderTree(true));
+
+    expect(document.activeElement).toBe(
+      screen.getByRole('tab', { name: 'Lessons' }),
+    );
+  });
+
+  it('does not steal focus when the user deliberately moves outside the tablist', () => {
+    const renderTree = (includeLessons: boolean) => (
+      <>
+        <button type="button">Outside control</button>
+
+        <Tabs defaultValue="overview">
+          <TabsList label="Course sections">
+            <TabsTrigger value="overview">Overview</TabsTrigger>
+
+            {includeLessons ? (
+              <TabsTrigger value="lessons">Lessons</TabsTrigger>
+            ) : null}
+
+            <TabsTrigger value="resources">Resources</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="overview">Overview panel</TabsContent>
+          <TabsContent value="resources">Resources panel</TabsContent>
+        </Tabs>
+      </>
+    );
+
+    const { rerender } = render(renderTree(true));
+
+    const lessons = screen.getByRole('tab', { name: 'Lessons' });
+    const outsideControl = screen.getByRole('button', {
+      name: 'Outside control',
+    });
+
+    act(() => {
+      lessons.focus();
+    });
+    act(() => {
+      outsideControl.focus();
+    });
+
+    rerender(renderTree(false));
+
+    expect(document.activeElement).toBe(outsideControl);
+  });
+
+  it('keeps the selected tab as the tab stop when selection changes', () => {
+    function ControlledTabs() {
+      const [selected, setSelected] = useState('overview');
+
+      return (
+        <Tabs value={selected} onValueChange={setSelected}>
+          <TabsList label="Course sections">
+            <TabsTrigger value="overview">Overview</TabsTrigger>
+            <TabsTrigger value="lessons">Lessons</TabsTrigger>
+            <TabsTrigger value="resources">Resources</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="overview">Overview panel</TabsContent>
+          <TabsContent value="lessons">Lessons panel</TabsContent>
+          <TabsContent value="resources">Resources panel</TabsContent>
+        </Tabs>
+      );
+    }
+
+    render(<ControlledTabs />);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Lessons' }));
+
+    expect(
+      screen.getByRole('tab', { name: 'Lessons' }).getAttribute('tabindex'),
+    ).toBe('0');
+
+    expect(
+      screen.getByRole('tab', { name: 'Overview' }).getAttribute('tabindex'),
+    ).toBe('-1');
   });
 
   it('keeps force-mounted inactive panels in the DOM but hidden', () => {
@@ -345,7 +573,9 @@ describe('Tabs', () => {
     const innerTwo = screen.getByRole('tab', { name: 'Inner two' });
     const outerOne = screen.getByRole('tab', { name: 'Outer one' });
 
-    innerOne.focus();
+    act(() => {
+      innerOne.focus();
+    });
     fireEvent.keyDown(innerOne, { key: 'ArrowRight' });
 
     expect(document.activeElement).toBe(innerTwo);

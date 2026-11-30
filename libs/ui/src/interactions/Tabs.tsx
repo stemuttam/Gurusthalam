@@ -19,11 +19,19 @@ interface TabsContextValue {
   baseId: string;
   orientation: TabsOrientation;
   activationMode: TabsActivationMode;
+}
+
+interface TabsListContextValue {
   tabStopValue: string;
   setTabStopValue: (value: string) => void;
+  focusedValue: string | null;
+  setFocusedValue: (value: string | null) => void;
+  focusedIndex: number | null;
+  setFocusedIndex: (index: number | null) => void;
 }
 
 const TabsContext = createContext<TabsContextValue | null>(null);
+const TabsListContext = createContext<TabsListContextValue | null>(null);
 
 function useTabsContext(componentName: string): TabsContextValue {
   const context = useContext(TabsContext);
@@ -77,9 +85,6 @@ export function Tabs({
 }: TabsProps) {
   const baseId = useId();
   const [uncontrolledValue, setUncontrolledValue] = useState(defaultValue);
-  const [tabStopValue, setTabStopValue] = useState(
-    controlledValue ?? defaultValue,
-  );
 
   const value = controlledValue ?? uncontrolledValue;
 
@@ -97,8 +102,6 @@ export function Tabs({
     baseId,
     orientation,
     activationMode,
-    tabStopValue,
-    setTabStopValue,
   };
 
   const classes = ['gt-tabs', `gt-tabs--${orientation}`, className ?? '']
@@ -124,21 +127,28 @@ export function TabsList({
   label = 'Tabs',
   className,
   onKeyDown,
+  onBlur,
   'aria-label': ariaLabel,
   'aria-labelledby': ariaLabelledBy,
   ...props
 }: TabsListProps) {
-  const { orientation, activationMode, setValue, value, setTabStopValue } =
+  const { orientation, activationMode, setValue, value } =
     useTabsContext('TabsList');
 
   const listRef = useRef<HTMLDivElement>(null);
 
+  // Every tablist owns its own roving tab stop and focus history.
+  const [tabStopValue, setTabStopValue] = useState(value);
+  const [focusedValue, setFocusedValue] = useState<string | null>(null);
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+
   /**
-   * Keep exactly one enabled tab as the tablist's entry point.
+   * Reconcile the tab stop after child insertion, removal, selection changes,
+   * or disabled-state changes.
    *
-   * Prefer the selected tab when it is enabled. If the selected tab is
-   * disabled, fall back to the first enabled tab. This also recalculates
-   * when the selected value, children, or disabled states change.
+   * If a previously focused tab disappears or becomes disabled while focus
+   * remains within the tab interaction, move focus to the nearest enabled
+   * tab at the previous position, falling back to the last enabled tab.
    */
   useLayoutEffect(() => {
     const listElement = listRef.current;
@@ -160,8 +170,68 @@ export function TabsList({
     const fallbackTab = selectedTab ?? enabledTabs[0];
     const nextTabStopValue = fallbackTab?.dataset.value ?? value;
 
-    setTabStopValue(nextTabStopValue);
-  });
+    setTabStopValue((previousValue) =>
+      previousValue === nextTabStopValue ? previousValue : nextTabStopValue,
+    );
+
+    if (focusedValue === null) {
+      return;
+    }
+
+    const allOwnedTabs = Array.from(
+      listElement.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ).filter((tab) => tab.closest('[role="tablist"]') === listElement);
+
+    const previouslyFocusedTab = allOwnedTabs.find(
+      (tab) => tab.dataset.value === focusedValue,
+    );
+
+    // Keep focus when the previously focused tab is still enabled.
+    if (previouslyFocusedTab && !previouslyFocusedTab.disabled) {
+      return;
+    }
+
+    const activeElement = document.activeElement;
+
+    // Do not steal focus when the user deliberately moved to another element
+    // inside or outside this list. Removed tabs commonly leave focus on body;
+    // disabled tabs may remain activeElement, so both cases need recovery.
+    const focusIsOnAnotherElementInsideList =
+      listElement.contains(activeElement) &&
+      activeElement !== previouslyFocusedTab;
+
+    const focusWasDeliberatelyMovedOutsideList =
+      !listElement.contains(activeElement) &&
+      activeElement !== document.body &&
+      activeElement !== document.documentElement;
+
+    if (
+      focusIsOnAnotherElementInsideList ||
+      focusWasDeliberatelyMovedOutsideList
+    ) {
+      return;
+    }
+
+    if (enabledTabs.length === 0) {
+      setFocusedValue(null);
+      setFocusedIndex(null);
+      return;
+    }
+
+    const fallbackIndex = Math.min(focusedIndex ?? 0, enabledTabs.length - 1);
+
+    const nextFocusedTab = enabledTabs[fallbackIndex];
+
+    if (!nextFocusedTab) {
+      setFocusedValue(null);
+      setFocusedIndex(null);
+      return;
+    }
+
+    nextFocusedTab.focus();
+    setFocusedValue(nextFocusedTab.dataset.value ?? null);
+    setFocusedIndex(fallbackIndex);
+  }, [children, focusedIndex, focusedValue, value]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     onKeyDown?.(event);
@@ -239,23 +309,53 @@ export function TabsList({
     }
   }
 
+  function handleBlur(event: React.FocusEvent<HTMLDivElement>) {
+    onBlur?.(event);
+
+    if (event.defaultPrevented) {
+      return;
+    }
+
+    // Preserve focus history for browser-driven focus loss caused by removal
+    // or disabling. Clear it when focus deliberately moves to another element.
+    if (
+      event.relatedTarget instanceof Node &&
+      !event.currentTarget.contains(event.relatedTarget)
+    ) {
+      setFocusedValue(null);
+      setFocusedIndex(null);
+    }
+  }
+
+  const listContext: TabsListContextValue = {
+    tabStopValue,
+    setTabStopValue,
+    focusedValue,
+    setFocusedValue,
+    focusedIndex,
+    setFocusedIndex,
+  };
+
   const classes = ['gt-tabs__list', className ?? ''].filter(Boolean).join(' ');
 
   const resolvedAriaLabel = ariaLabel ?? (ariaLabelledBy ? undefined : label);
 
   return (
-    <div
-      {...props}
-      ref={listRef}
-      className={classes}
-      role="tablist"
-      aria-label={resolvedAriaLabel}
-      aria-labelledby={ariaLabelledBy}
-      aria-orientation={orientation}
-      onKeyDown={handleKeyDown}
-    >
-      {children}
-    </div>
+    <TabsListContext.Provider value={listContext}>
+      <div
+        {...props}
+        ref={listRef}
+        className={classes}
+        role="tablist"
+        aria-label={resolvedAriaLabel}
+        aria-labelledby={ariaLabelledBy}
+        aria-orientation={orientation}
+        onKeyDown={handleKeyDown}
+        onBlur={handleBlur}
+      >
+        {children}
+      </div>
+    </TabsListContext.Provider>
   );
 }
 
@@ -274,14 +374,18 @@ export function TabsTrigger({
   disabled = false,
   className,
   onClick,
+  onFocus,
   ...props
 }: TabsTriggerProps) {
   const context = useTabsContext('TabsTrigger');
+  const listContext = useContext(TabsListContext);
+
   const selected = context.value === value;
   const triggerId = `${context.baseId}-tab-${createTabIdSuffix(value)}`;
   const panelId = `${context.baseId}-panel-${createTabIdSuffix(value)}`;
 
-  const isTabStop = !disabled && (selected || context.tabStopValue === value);
+  const isTabStop =
+    !disabled && (selected || listContext?.tabStopValue === value);
 
   const classes = [
     'gt-tabs__trigger',
@@ -303,6 +407,30 @@ export function TabsTrigger({
       aria-controls={panelId}
       tabIndex={isTabStop ? 0 : -1}
       disabled={disabled}
+      onFocus={(event) => {
+        onFocus?.(event);
+
+        if (event.defaultPrevented || !listContext) {
+          return;
+        }
+
+        const listElement = event.currentTarget.closest('[role="tablist"]');
+
+        if (!listElement) {
+          return;
+        }
+
+        const enabledTabs = Array.from(
+          listElement.querySelectorAll<HTMLButtonElement>(
+            '[role="tab"]:not(:disabled)',
+          ),
+        ).filter((tab) => tab.closest('[role="tablist"]') === listElement);
+
+        const index = enabledTabs.indexOf(event.currentTarget);
+
+        listContext.setFocusedValue(value);
+        listContext.setFocusedIndex(index >= 0 ? index : null);
+      }}
       onClick={(event) => {
         onClick?.(event);
 

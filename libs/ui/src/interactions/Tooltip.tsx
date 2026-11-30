@@ -1,5 +1,6 @@
 import {
   cloneElement,
+  useEffect,
   useId,
   useState,
   type HTMLAttributes,
@@ -33,40 +34,61 @@ export function Tooltip({
   disabled = false,
   className,
   onKeyDown,
+  onMouseEnter,
+  onMouseLeave,
   ...props
 }: TooltipProps) {
   const tooltipId = useId();
-  const [open, setOpen] = useState(false);
+
+  const [focused, setFocused] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+
+  const open = !disabled && !dismissed && (focused || hovered);
 
   const existingDescription = children.props['aria-describedby'];
 
   const describedBy = open
-    ? [existingDescription, tooltipId].filter(Boolean).join(' ')
+    ? Array.from(
+        new Set(
+          [existingDescription, tooltipId].filter((value): value is string =>
+            Boolean(value),
+          ),
+        ),
+      ).join(' ')
     : existingDescription;
+
+  // Reset Escape dismissal after the trigger is neither focused nor hovered.
+  useEffect(() => {
+    if (!focused && !hovered) {
+      setDismissed(false);
+    }
+  }, [focused, hovered]);
+
+  // Disabling a tooltip also clears its interaction state.
+  useEffect(() => {
+    if (disabled) {
+      setFocused(false);
+      setHovered(false);
+      setDismissed(false);
+    }
+  }, [disabled]);
 
   const child = cloneElement(children, {
     ...(describedBy ? { 'aria-describedby': describedBy } : {}),
     onFocus: (event) => {
       children.props.onFocus?.(event);
-
-      if (!disabled) {
-        setOpen(true);
-      }
+      setFocused(true);
     },
     onBlur: (event) => {
       children.props.onBlur?.(event);
-      setOpen(false);
+      setFocused(false);
     },
     onMouseEnter: (event) => {
       children.props.onMouseEnter?.(event);
-
-      if (!disabled) {
-        setOpen(true);
-      }
     },
     onMouseLeave: (event) => {
       children.props.onMouseLeave?.(event);
-      setOpen(false);
     },
   });
 
@@ -74,6 +96,14 @@ export function Tooltip({
     <span
       {...props}
       className={['gt-tooltip', className ?? ''].filter(Boolean).join(' ')}
+      onMouseEnter={(event) => {
+        onMouseEnter?.(event);
+        setHovered(true);
+      }}
+      onMouseLeave={(event) => {
+        onMouseLeave?.(event);
+        setHovered(false);
+      }}
       onKeyDown={(event) => {
         onKeyDown?.(event);
 
@@ -81,14 +111,14 @@ export function Tooltip({
           return;
         }
 
-        if (event.key === 'Escape') {
-          setOpen(false);
+        if (event.key === 'Escape' && open) {
+          setDismissed(true);
         }
       }}
     >
       {child}
 
-      {open && !disabled ? (
+      {open ? (
         <span
           id={tooltipId}
           role="tooltip"

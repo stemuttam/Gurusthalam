@@ -1,4 +1,3 @@
-
 import {
   createContext,
   useContext,
@@ -36,6 +35,16 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
 
+const NON_CONTENT_BODY_ELEMENTS = new Set([
+  'BASE',
+  'LINK',
+  'META',
+  'SCRIPT',
+  'STYLE',
+  'TEMPLATE',
+  'TITLE',
+]);
+
 type DialogRef = RefObject<HTMLDivElement | null>;
 
 interface DialogStackEntry {
@@ -44,25 +53,24 @@ interface DialogStackEntry {
   order: number;
 }
 
-/**
- * React context identifies the logical parent dialog.
- *
- * This relationship is preserved through React portals, allowing nested
- * dialogs to be ordered independently of effect registration order.
- */
+interface ElementIsolationSnapshot {
+  inertAttribute: boolean;
+  inertProperty: boolean | undefined;
+  hadOwnInertProperty: boolean;
+  ownInertPropertyValue: unknown;
+  ariaHidden: string | null;
+}
+
 const DialogContext = createContext<DialogRef | null>(null);
 
-/**
- * Shared modal stack.
- *
- * A dialog is considered topmost when it is the most recently registered
- * leaf in the dialog hierarchy. A parent with an open descendant cannot
- * become topmost merely because its effect ran later.
- */
 const openDialogs: DialogStackEntry[] = [];
 
 let registrationOrder = 0;
 let originalBodyOverflow: string | null = null;
+
+const isolationSnapshots = new Map<HTMLElement, ElementIsolationSnapshot>();
+
+let bodyObserver: MutationObserver | null = null;
 
 function isDescendantOf(
   candidate: DialogStackEntry,
@@ -75,9 +83,7 @@ function isDescendantOf(
       return true;
     }
 
-    const parentEntry = openDialogs.find(
-      (entry) => entry.element === parent,
-    );
+    const parentEntry = openDialogs.find((entry) => entry.element === parent);
 
     parent = parentEntry?.parent ?? null;
   }
@@ -106,6 +112,132 @@ function isTopmostDialog(dialog: HTMLElement): boolean {
   return getTopmostDialog() === dialog;
 }
 
+function rememberIsolationState(element: HTMLElement): void {
+  if (isolationSnapshots.has(element)) {
+    return;
+  }
+
+  isolationSnapshots.set(element, {
+    inertAttribute: element.hasAttribute('inert'),
+    inertProperty:
+      typeof element.inert === 'boolean' ? element.inert : undefined,
+    hadOwnInertProperty: Object.prototype.hasOwnProperty.call(element, 'inert'),
+    ownInertPropertyValue: Object.prototype.hasOwnProperty.call(
+      element,
+      'inert',
+    )
+      ? (element as HTMLElement & { inert?: unknown }).inert
+      : undefined,
+    ariaHidden: element.getAttribute('aria-hidden'),
+  });
+}
+
+function setElementInert(element: HTMLElement, inert: boolean): void {
+  if (inert) {
+    element.setAttribute('inert', '');
+  } else {
+    element.removeAttribute('inert');
+  }
+
+  // Explicitly maintain the property for environments without native
+  // reflected HTMLElement.inert support, including JSDOM.
+  (element as HTMLElement & { inert: boolean }).inert = inert;
+}
+
+function restoreIsolationState(element: HTMLElement): void {
+  const snapshot = isolationSnapshots.get(element);
+
+  if (!snapshot) {
+    return;
+  }
+
+  if (snapshot.inertAttribute) {
+    element.setAttribute('inert', '');
+  } else {
+    element.removeAttribute('inert');
+  }
+
+  if (snapshot.inertProperty !== undefined) {
+    (element as HTMLElement & { inert: boolean }).inert =
+      snapshot.inertProperty;
+  } else if (snapshot.hadOwnInertProperty) {
+    Reflect.set(element, 'inert', snapshot.ownInertPropertyValue);
+  } else if (Object.prototype.hasOwnProperty.call(element, 'inert')) {
+    Reflect.deleteProperty(element, 'inert');
+  }
+
+  if (snapshot.ariaHidden === null) {
+    element.removeAttribute('aria-hidden');
+  } else {
+    element.setAttribute('aria-hidden', snapshot.ariaHidden);
+  }
+}
+
+function getActiveDialogOverlay(): HTMLElement | null {
+  const topmostDialog = getTopmostDialog();
+
+  return topmostDialog?.closest<HTMLElement>('.gt-dialog-overlay') ?? null;
+}
+
+function refreshModalIsolation(): void {
+  if (openDialogs.length === 0) {
+    return;
+  }
+
+  const activeOverlay = getActiveDialogOverlay();
+
+  if (!activeOverlay) {
+    return;
+  }
+
+  for (const child of Array.from(document.body.children)) {
+    if (!(child instanceof HTMLElement)) {
+      continue;
+    }
+
+    if (NON_CONTENT_BODY_ELEMENTS.has(child.tagName)) {
+      continue;
+    }
+
+    rememberIsolationState(child);
+
+    if (child === activeOverlay) {
+      restoreIsolationState(child);
+      continue;
+    }
+
+    setElementInert(child, true);
+    child.setAttribute('aria-hidden', 'true');
+  }
+}
+
+function startModalIsolation(): void {
+  refreshModalIsolation();
+
+  if (bodyObserver || typeof MutationObserver === 'undefined') {
+    return;
+  }
+
+  bodyObserver = new MutationObserver(() => {
+    refreshModalIsolation();
+  });
+
+  bodyObserver.observe(document.body, {
+    childList: true,
+  });
+}
+
+function stopModalIsolation(): void {
+  bodyObserver?.disconnect();
+  bodyObserver = null;
+
+  for (const element of isolationSnapshots.keys()) {
+    restoreIsolationState(element);
+  }
+
+  isolationSnapshots.clear();
+}
+
 function registerDialog(
   dialog: HTMLElement,
   parentDialog: HTMLElement | null,
@@ -131,14 +263,8 @@ function registerDialog(
   document.body.style.overflow = 'hidden';
 }
 
-/**
- * Removes a dialog from the stack and reports whether it was topmost
- * immediately before removal.
- */
 function unregisterDialog(dialog: HTMLElement): boolean {
-  const index = openDialogs.findIndex(
-    (entry) => entry.element === dialog,
-  );
+  const index = openDialogs.findIndex((entry) => entry.element === dialog);
 
   if (index === -1) {
     return false;
@@ -149,10 +275,13 @@ function unregisterDialog(dialog: HTMLElement): boolean {
   openDialogs.splice(index, 1);
 
   if (openDialogs.length === 0) {
+    stopModalIsolation();
+
     document.body.style.overflow = originalBodyOverflow ?? '';
     originalBodyOverflow = null;
   } else {
     document.body.style.overflow = 'hidden';
+    refreshModalIsolation();
   }
 
   return wasTopmost;
@@ -187,8 +316,7 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
 }
 
 function focusInitialElement(container: HTMLElement): void {
-  const explicitAutofocus =
-    container.querySelector<HTMLElement>('[autofocus]');
+  const explicitAutofocus = container.querySelector<HTMLElement>('[autofocus]');
 
   if (explicitAutofocus && isElementVisible(explicitAutofocus)) {
     explicitAutofocus.focus();
@@ -200,17 +328,18 @@ function focusInitialElement(container: HTMLElement): void {
   (focusableElements[0] ?? container).focus();
 }
 
-function restoreFocusAfterClose(
-  previousFocus: HTMLElement | null,
-): void {
+function restoreFocusAfterClose(previousFocus: HTMLElement | null): void {
   if (!previousFocus?.isConnected) {
     return;
   }
 
   const topmostDialog = getTopmostDialog();
 
-  // Never move focus outside a dialog that is still open.
   if (topmostDialog && !topmostDialog.contains(previousFocus)) {
+    return;
+  }
+
+  if (previousFocus.closest('[inert], [aria-hidden="true"]')) {
     return;
   }
 
@@ -238,7 +367,6 @@ export function Dialog({
 
   const parentDialogRef = useContext(DialogContext);
 
-  // Keep the latest callback without restarting the modal lifecycle.
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
 
@@ -258,24 +386,20 @@ export function Dialog({
         ? document.activeElement
         : null;
 
-    registerDialog(
-      dialog,
-      parentDialogRef?.current ?? null,
-    );
+    registerDialog(dialog, parentDialogRef?.current ?? null);
 
-    // A parent effect may run after a nested dialog effect.
-    // Only the actual topmost dialog is allowed to move focus.
+    // Only the active dialog moves focus. Focus is moved before the
+    // background is marked aria-hidden or inert.
     if (isTopmostDialog(dialog)) {
       focusInitialElement(dialog);
     }
 
+    startModalIsolation();
+
     function handleKeyDown(event: KeyboardEvent): void {
       const currentDialog = dialogRef.current;
 
-      if (
-        !currentDialog ||
-        !isTopmostDialog(currentDialog)
-      ) {
+      if (!currentDialog || !isTopmostDialog(currentDialog)) {
         return;
       }
 
@@ -309,8 +433,7 @@ export function Dialog({
 
       if (
         event.shiftKey &&
-        (activeElement === first ||
-          !currentDialog.contains(activeElement))
+        (activeElement === first || !currentDialog.contains(activeElement))
       ) {
         event.preventDefault();
         last.focus();
@@ -319,8 +442,7 @@ export function Dialog({
 
       if (
         !event.shiftKey &&
-        (activeElement === last ||
-          !currentDialog.contains(activeElement))
+        (activeElement === last || !currentDialog.contains(activeElement))
       ) {
         event.preventDefault();
         first.focus();
@@ -363,9 +485,7 @@ export function Dialog({
     return null;
   }
 
-  const classes = ['gt-dialog', className ?? '']
-    .filter(Boolean)
-    .join(' ');
+  const classes = ['gt-dialog', className ?? ''].filter(Boolean).join(' ');
 
   return (
     <DialogContext.Provider value={dialogRef}>
@@ -382,17 +502,11 @@ export function Dialog({
 
             const dialog = dialogRef.current;
 
-            if (
-              !dialog ||
-              !isTopmostDialog(dialog)
-            ) {
+            if (!dialog || !isTopmostDialog(dialog)) {
               return;
             }
 
-            if (
-              closeOnOverlayClick &&
-              event.target === event.currentTarget
-            ) {
+            if (closeOnOverlayClick && event.target === event.currentTarget) {
               onOpenChangeRef.current(false);
             }
           }}
@@ -404,25 +518,17 @@ export function Dialog({
             role="dialog"
             aria-modal="true"
             aria-labelledby={titleId}
-            aria-describedby={
-              description ? descriptionId : undefined
-            }
+            aria-describedby={description ? descriptionId : undefined}
             tabIndex={-1}
           >
             <header className="gt-dialog__header">
               <div className="gt-dialog__heading">
-                <h2
-                  id={titleId}
-                  className="gt-dialog__title"
-                >
+                <h2 id={titleId} className="gt-dialog__title">
                   {title}
                 </h2>
 
                 {description ? (
-                  <p
-                    id={descriptionId}
-                    className="gt-dialog__description"
-                  >
+                  <p id={descriptionId} className="gt-dialog__description">
                     {description}
                   </p>
                 ) : null}
@@ -436,10 +542,7 @@ export function Dialog({
                   onClick={() => {
                     const dialog = dialogRef.current;
 
-                    if (
-                      dialog &&
-                      isTopmostDialog(dialog)
-                    ) {
+                    if (dialog && isTopmostDialog(dialog)) {
                       onOpenChangeRef.current(false);
                     }
                   }}
@@ -449,9 +552,7 @@ export function Dialog({
               ) : null}
             </header>
 
-            <div className="gt-dialog__body">
-              {children}
-            </div>
+            <div className="gt-dialog__body">{children}</div>
           </div>
         </div>,
         document.body,

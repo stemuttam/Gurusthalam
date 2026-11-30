@@ -1,4 +1,3 @@
-
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Dialog } from './Dialog.js';
@@ -7,10 +6,7 @@ const originalGetClientRects = HTMLElement.prototype.getClientRects;
 
 beforeEach(() => {
   HTMLElement.prototype.getClientRects = function getClientRects() {
-    if (
-      this.hasAttribute('hidden') ||
-      this.closest('[hidden], [inert]')
-    ) {
+    if (this.hasAttribute('hidden') || this.closest('[hidden], [inert]')) {
       return [] as unknown as DOMRectList;
     }
 
@@ -38,11 +34,7 @@ afterEach(() => {
 describe('Dialog', () => {
   it('does not render while closed', () => {
     render(
-      <Dialog
-        open={false}
-        onOpenChange={() => undefined}
-        title="Confirm"
-      >
+      <Dialog open={false} onOpenChange={() => undefined} title="Confirm">
         Dialog content
       </Dialog>,
     );
@@ -68,35 +60,25 @@ describe('Dialog', () => {
 
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(dialog.getAttribute('aria-describedby')).toBeTruthy();
-    expect(
-      screen.getByText('This action cannot be undone.'),
-    ).toBeTruthy();
+    expect(screen.getByText('This action cannot be undone.')).toBeTruthy();
     expect(screen.getByText('Confirm deletion')).toBeTruthy();
   });
 
   it('does not add aria-describedby when no description is supplied', () => {
     render(
-      <Dialog
-        open
-        onOpenChange={() => undefined}
-        title="Information"
-      >
+      <Dialog open onOpenChange={() => undefined} title="Information">
         Content
       </Dialog>,
     );
 
-    expect(
-      screen.getByRole('dialog').hasAttribute('aria-describedby'),
-    ).toBe(false);
+    expect(screen.getByRole('dialog').hasAttribute('aria-describedby')).toBe(
+      false,
+    );
   });
 
   it('renders the correctly encoded close icon', () => {
     render(
-      <Dialog
-        open
-        onOpenChange={() => undefined}
-        title="Edit profile"
-      >
+      <Dialog open onOpenChange={() => undefined} title="Edit profile">
         Profile form
       </Dialog>,
     );
@@ -108,18 +90,12 @@ describe('Dialog', () => {
     const onOpenChange = vi.fn();
 
     render(
-      <Dialog
-        open
-        onOpenChange={onOpenChange}
-        title="Edit profile"
-      >
+      <Dialog open onOpenChange={onOpenChange} title="Edit profile">
         Profile form
       </Dialog>,
     );
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Close dialog' }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
 
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
@@ -128,11 +104,7 @@ describe('Dialog', () => {
     const onOpenChange = vi.fn();
 
     render(
-      <Dialog
-        open
-        onOpenChange={onOpenChange}
-        title="Keyboard dialog"
-      >
+      <Dialog open onOpenChange={onOpenChange} title="Keyboard dialog">
         Content
       </Dialog>,
     );
@@ -146,11 +118,7 @@ describe('Dialog', () => {
     const onOpenChange = vi.fn();
 
     render(
-      <Dialog
-        open
-        onOpenChange={onOpenChange}
-        title="Overlay dialog"
-      >
+      <Dialog open onOpenChange={onOpenChange} title="Overlay dialog">
         Content
       </Dialog>,
     );
@@ -200,11 +168,7 @@ describe('Dialog', () => {
 
   it('moves initial focus to the first focusable control', () => {
     render(
-      <Dialog
-        open
-        onOpenChange={() => undefined}
-        title="Focus dialog"
-      >
+      <Dialog open onOpenChange={() => undefined} title="Focus dialog">
         <button type="button">First action</button>
         <button type="button">Second action</button>
       </Dialog>,
@@ -217,11 +181,7 @@ describe('Dialog', () => {
 
   it('wraps forward Tab from the last control to the first control', () => {
     render(
-      <Dialog
-        open
-        onOpenChange={() => undefined}
-        title="Focus dialog"
-      >
+      <Dialog open onOpenChange={() => undefined} title="Focus dialog">
         <button type="button">First action</button>
         <button type="button">Last action</button>
       </Dialog>,
@@ -242,11 +202,7 @@ describe('Dialog', () => {
 
   it('wraps backward Shift+Tab from the first control to the last control', () => {
     render(
-      <Dialog
-        open
-        onOpenChange={() => undefined}
-        title="Focus dialog"
-      >
+      <Dialog open onOpenChange={() => undefined} title="Focus dialog">
         <button type="button">First action</button>
         <button type="button">Last action</button>
       </Dialog>,
@@ -269,11 +225,7 @@ describe('Dialog', () => {
     render(
       <>
         <button type="button">Outside control</button>
-        <Dialog
-          open
-          onOpenChange={() => undefined}
-          title="Focus dialog"
-        >
+        <Dialog open onOpenChange={() => undefined} title="Focus dialog">
           <button type="button">Inside action</button>
         </Dialog>
       </>,
@@ -283,9 +235,12 @@ describe('Dialog', () => {
       name: 'Close dialog',
     });
 
-    screen.getByRole('button', {
+    const outsideControl = screen.getByRole('button', {
       name: 'Outside control',
-    }).focus();
+      hidden: true,
+    });
+
+    outsideControl.focus();
 
     expect(document.activeElement).toBe(closeButton);
   });
@@ -294,11 +249,7 @@ describe('Dialog', () => {
     document.body.style.overflow = 'auto';
 
     const { rerender } = render(
-      <Dialog
-        open
-        onOpenChange={() => undefined}
-        title="Scroll dialog"
-      >
+      <Dialog open onOpenChange={() => undefined} title="Scroll dialog">
         Content
       </Dialog>,
     );
@@ -306,11 +257,7 @@ describe('Dialog', () => {
     expect(document.body.style.overflow).toBe('hidden');
 
     rerender(
-      <Dialog
-        open={false}
-        onOpenChange={() => undefined}
-        title="Scroll dialog"
-      >
+      <Dialog open={false} onOpenChange={() => undefined} title="Scroll dialog">
         Content
       </Dialog>,
     );
@@ -341,11 +288,7 @@ describe('Dialog', () => {
     rerender(
       <>
         <button type="button">Open dialog</button>
-        <Dialog
-          open
-          onOpenChange={() => undefined}
-          title="Focus dialog"
-        >
+        <Dialog open onOpenChange={() => undefined} title="Focus dialog">
           Content
         </Dialog>
       </>,
@@ -383,9 +326,7 @@ describe('Dialog', () => {
       </Dialog>,
     );
 
-    expect(
-      screen.queryByRole('button', { name: 'Close dialog' }),
-    ).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Close dialog' })).toBeNull();
   });
 
   it('does not restart focus management when the callback identity changes', () => {
@@ -395,11 +336,7 @@ describe('Dialog', () => {
     const { rerender } = render(
       <>
         <button type="button">Open dialog</button>
-        <Dialog
-          open
-          onOpenChange={firstCallback}
-          title="Stable focus dialog"
-        >
+        <Dialog open onOpenChange={firstCallback} title="Stable focus dialog">
           <button type="button">Dialog action</button>
         </Dialog>
       </>,
@@ -416,11 +353,7 @@ describe('Dialog', () => {
     rerender(
       <>
         <button type="button">Open dialog</button>
-        <Dialog
-          open
-          onOpenChange={secondCallback}
-          title="Stable focus dialog"
-        >
+        <Dialog open onOpenChange={secondCallback} title="Stable focus dialog">
           <button type="button">Dialog action</button>
         </Dialog>
       </>,
@@ -438,69 +371,49 @@ describe('Dialog', () => {
   // F2-F-B: Nested dialog regression tests
   // ------------------------------------------------------------
 
-it('allows the inner dialog to receive focus without the outer dialog stealing it', () => {
-  render(
-    <Dialog
-      open
-      onOpenChange={() => undefined}
-      title="Outer dialog"
-    >
-      <button type="button">Outer action</button>
+  it('allows the inner dialog to receive focus without the outer dialog stealing it', () => {
+    render(
+      <Dialog open onOpenChange={() => undefined} title="Outer dialog">
+        <button type="button">Outer action</button>
 
-      <Dialog
-        open
-        onOpenChange={() => undefined}
-        title="Inner dialog"
-      >
-        <button type="button">Inner action</button>
-      </Dialog>
-    </Dialog>,
-  );
-
-  const outerDialog = screen.getByRole('dialog', {
-    name: 'Outer dialog',
-  });
-
-  const innerDialog = screen.getByRole('dialog', {
-    name: 'Inner dialog',
-  });
-
-  const innerCloseButton =
-    innerDialog.querySelector<HTMLButtonElement>(
-      '.gt-dialog__close',
+        <Dialog open onOpenChange={() => undefined} title="Inner dialog">
+          <button type="button">Inner action</button>
+        </Dialog>
+      </Dialog>,
     );
 
-  expect(outerDialog).toBeTruthy();
-  expect(innerDialog).toBeTruthy();
-  expect(innerCloseButton).not.toBeNull();
+    const outerDialog = screen.getByRole('dialog', {
+      name: 'Outer dialog',
+      hidden: true,
+    });
 
-  if (!innerCloseButton) {
-    throw new Error(
-      'Expected the inner dialog close button to exist.',
-    );
-  }
+    const innerDialog = screen.getByRole('dialog', {
+      name: 'Inner dialog',
+    });
 
-  expect(document.activeElement).toBe(innerCloseButton);
-  expect(innerDialog.contains(document.activeElement)).toBe(true);
-  expect(outerDialog.contains(document.activeElement)).toBe(false);
-});
+    const innerCloseButton =
+      innerDialog.querySelector<HTMLButtonElement>('.gt-dialog__close');
 
+    expect(outerDialog).toBeTruthy();
+    expect(innerDialog).toBeTruthy();
+    expect(innerCloseButton).not.toBeNull();
+
+    if (!innerCloseButton) {
+      throw new Error('Expected the inner dialog close button to exist.');
+    }
+
+    expect(document.activeElement).toBe(innerCloseButton);
+    expect(innerDialog.contains(document.activeElement)).toBe(true);
+    expect(outerDialog.contains(document.activeElement)).toBe(false);
+  });
 
   it('requests closure only for the topmost dialog when Escape is pressed', () => {
     const outerCallback = vi.fn();
     const innerCallback = vi.fn();
 
     render(
-      <Dialog
-        open
-        onOpenChange={outerCallback}
-        title="Outer dialog"
-      >
-        <Dialog
-          open
-          onOpenChange={innerCallback}
-          title="Inner dialog"
-        >
+      <Dialog open onOpenChange={outerCallback} title="Outer dialog">
+        <Dialog open onOpenChange={innerCallback} title="Inner dialog">
           Inner content
         </Dialog>
       </Dialog>,
@@ -515,11 +428,7 @@ it('allows the inner dialog to receive focus without the outer dialog stealing i
 
   it('restores focus to the previously focused outer control when the inner dialog closes', () => {
     const { rerender } = render(
-      <Dialog
-        open
-        onOpenChange={() => undefined}
-        title="Outer dialog"
-      >
+      <Dialog open onOpenChange={() => undefined} title="Outer dialog">
         <button type="button">Outer action</button>
 
         <Dialog
@@ -542,33 +451,27 @@ it('allows the inner dialog to receive focus without the outer dialog stealing i
     expect(document.activeElement).toBe(outerAction);
 
     rerender(
-      <Dialog
-        open
-        onOpenChange={() => undefined}
-        title="Outer dialog"
-      >
+      <Dialog open onOpenChange={() => undefined} title="Outer dialog">
         <button type="button">Outer action</button>
 
-        <Dialog
-          open
-          onOpenChange={() => undefined}
-          title="Inner dialog"
-        >
+        <Dialog open onOpenChange={() => undefined} title="Inner dialog">
           Inner content
         </Dialog>
       </Dialog>,
     );
 
-    expect(document.activeElement).toBe(
-      screen.getAllByRole('button', { name: 'Close dialog' })[1],
-    );
+    const innerDialog = screen.getByRole('dialog', {
+      name: 'Inner dialog',
+    });
+
+    const innerCloseButton =
+      innerDialog.querySelector<HTMLButtonElement>('.gt-dialog__close');
+
+    expect(innerCloseButton).not.toBeNull();
+    expect(document.activeElement).toBe(innerCloseButton);
 
     rerender(
-      <Dialog
-        open
-        onOpenChange={() => undefined}
-        title="Outer dialog"
-      >
+      <Dialog open onOpenChange={() => undefined} title="Outer dialog">
         <button type="button">Outer action</button>
 
         <Dialog
@@ -589,19 +492,11 @@ it('allows the inner dialog to receive focus without the outer dialog stealing i
 
     const { rerender } = render(
       <>
-        <Dialog
-          open
-          onOpenChange={() => undefined}
-          title="First dialog"
-        >
+        <Dialog open onOpenChange={() => undefined} title="First dialog">
           First content
         </Dialog>
 
-        <Dialog
-          open
-          onOpenChange={() => undefined}
-          title="Second dialog"
-        >
+        <Dialog open onOpenChange={() => undefined} title="Second dialog">
           Second content
         </Dialog>
       </>,
@@ -619,36 +514,22 @@ it('allows the inner dialog to receive focus without the outer dialog stealing i
           First content
         </Dialog>
 
-        <Dialog
-          open
-          onOpenChange={() => undefined}
-          title="Second dialog"
-        >
+        <Dialog open onOpenChange={() => undefined} title="Second dialog">
           Second content
         </Dialog>
       </>,
     );
 
     expect(document.body.style.overflow).toBe('hidden');
-    expect(
-      screen.getByRole('dialog', { name: 'Second dialog' }),
-    ).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Second dialog' })).toBeTruthy();
   });
 
   it('restores the original body overflow after the final nested dialog closes', () => {
     document.body.style.overflow = 'auto';
 
     const { rerender } = render(
-      <Dialog
-        open
-        onOpenChange={() => undefined}
-        title="Outer dialog"
-      >
-        <Dialog
-          open
-          onOpenChange={() => undefined}
-          title="Inner dialog"
-        >
+      <Dialog open onOpenChange={() => undefined} title="Outer dialog">
+        <Dialog open onOpenChange={() => undefined} title="Inner dialog">
           Inner content
         </Dialog>
       </Dialog>,
@@ -657,11 +538,7 @@ it('allows the inner dialog to receive focus without the outer dialog stealing i
     expect(document.body.style.overflow).toBe('hidden');
 
     rerender(
-      <Dialog
-        open={false}
-        onOpenChange={() => undefined}
-        title="Outer dialog"
-      >
+      <Dialog open={false} onOpenChange={() => undefined} title="Outer dialog">
         <Dialog
           open={false}
           onOpenChange={() => undefined}
@@ -676,37 +553,33 @@ it('allows the inner dialog to receive focus without the outer dialog stealing i
   });
 
   it('does not allow a lower dialog overlay to close while an inner dialog is open', () => {
-  const outerCallback = vi.fn();
+    const outerCallback = vi.fn();
 
-  render(
-    <Dialog
-      open
-      onOpenChange={outerCallback}
-      title="Outer dialog"
-    >
-      <Dialog
-        open
-        onOpenChange={() => undefined}
-        title="Inner dialog"
-      >
-        Inner content
-      </Dialog>
-    </Dialog>,
-  );
+    render(
+      <Dialog open onOpenChange={outerCallback} title="Outer dialog">
+        <Dialog open onOpenChange={() => undefined} title="Inner dialog">
+          Inner content
+        </Dialog>
+      </Dialog>,
+    );
 
-  const overlays = screen.getAllByTestId('gt-dialog-overlay');
-  const outerOverlay = overlays[0];
+    const outerOverlay = screen
+      .getByRole('dialog', {
+        name: 'Outer dialog',
+        hidden: true,
+      })
+      .closest<HTMLElement>('.gt-dialog-overlay');
 
-  expect(outerOverlay).toBeDefined();
+    expect(outerOverlay).not.toBeNull();
 
-  if (!outerOverlay) {
-    throw new Error('Expected the outer dialog overlay to exist.');
-  }
+    if (!outerOverlay) {
+      throw new Error('Expected the outer dialog overlay to exist.');
+    }
 
-  fireEvent.mouseDown(outerOverlay);
+    fireEvent.mouseDown(outerOverlay);
 
-  expect(outerCallback).not.toHaveBeenCalled();
-});
+    expect(outerCallback).not.toHaveBeenCalled();
+  });
 
   // ------------------------------------------------------------
   // F2-F-B: Focus visibility regression tests
@@ -714,11 +587,7 @@ it('allows the inner dialog to receive focus without the outer dialog stealing i
 
   it('excludes focusable descendants of aria-hidden ancestors', () => {
     render(
-      <Dialog
-        open
-        onOpenChange={() => undefined}
-        title="Visibility dialog"
-      >
+      <Dialog open onOpenChange={() => undefined} title="Visibility dialog">
         <div aria-hidden="true">
           <button type="button">Hidden action</button>
         </div>
@@ -743,11 +612,7 @@ it('allows the inner dialog to receive focus without the outer dialog stealing i
 
   it('excludes disabled descendants of a disabled fieldset from focus navigation', () => {
     render(
-      <Dialog
-        open
-        onOpenChange={() => undefined}
-        title="Disabled fieldset"
-      >
+      <Dialog open onOpenChange={() => undefined} title="Disabled fieldset">
         <fieldset disabled>
           <button type="button">Disabled fieldset action</button>
           <input aria-label="Disabled fieldset input" />

@@ -1,4 +1,3 @@
-
 import { useTheme } from './use-theme.js';
 import type { ThemePreference } from './theme-storage.js';
 
@@ -60,7 +59,11 @@ export function ThemeSwitcher() {
   const { theme, setTheme } = useTheme();
 
   return (
-    <div className="gt-theme-switcher" role="group" aria-label="Theme preference">
+    <div
+      className="gt-theme-switcher"
+      role="group"
+      aria-label="Theme preference"
+    >
       {options.map((option) => {
         const selected = theme === option.value;
 

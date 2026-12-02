@@ -18,8 +18,9 @@
   --gt-text-muted: #64748b;
   --gt-text-inverse: #ffffff;
 
+  /* Subtle separators and stronger interactive boundaries. */
   --gt-border: #e2e8f0;
-  --gt-border-strong: #cbd5e1;
+  --gt-border-strong: #64748b;
 
   --gt-focus: #2563eb;
 

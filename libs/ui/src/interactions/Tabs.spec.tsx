@@ -708,4 +708,206 @@ describe('Tabs', () => {
     expect(overview.getAttribute('tabindex')).toBe('0');
     expect(lessons.getAttribute('tabindex')).toBe('-1');
   });
+
+  it('updates the roving tab stop when focus moves in manual activation mode', () => {
+    render(
+      <Tabs defaultValue="overview" activationMode="manual">
+        <TabsList>
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="lessons">Lessons</TabsTrigger>
+          <TabsTrigger value="resources">Resources</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview">Overview panel</TabsContent>
+        <TabsContent value="lessons">Lessons panel</TabsContent>
+        <TabsContent value="resources">Resources panel</TabsContent>
+      </Tabs>,
+    );
+
+    const overview = screen.getByRole('tab', { name: 'Overview' });
+    const lessons = screen.getByRole('tab', { name: 'Lessons' });
+
+    act(() => {
+      overview.focus();
+    });
+
+    fireEvent.keyDown(overview, { key: 'ArrowRight' });
+
+    expect(document.activeElement).toBe(lessons);
+    expect(lessons.getAttribute('tabindex')).toBe('0');
+    expect(overview.getAttribute('tabindex')).toBe('-1');
+
+    expect(overview.getAttribute('aria-selected')).toBe('true');
+    expect(lessons.getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('restores the selected tab as the tab stop when focus leaves a manual tablist', () => {
+    render(
+      <>
+        <button type="button">Outside control</button>
+
+        <Tabs defaultValue="overview" activationMode="manual">
+          <TabsList>
+            <TabsTrigger value="overview">Overview</TabsTrigger>
+            <TabsTrigger value="lessons">Lessons</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="overview">Overview panel</TabsContent>
+          <TabsContent value="lessons">Lessons panel</TabsContent>
+        </Tabs>
+      </>,
+    );
+
+    const overview = screen.getByRole('tab', { name: 'Overview' });
+    const lessons = screen.getByRole('tab', { name: 'Lessons' });
+    const outside = screen.getByRole('button', { name: 'Outside control' });
+
+    act(() => {
+      overview.focus();
+    });
+
+    fireEvent.keyDown(overview, { key: 'ArrowRight' });
+
+    expect(lessons.getAttribute('tabindex')).toBe('0');
+
+    act(() => {
+      outside.focus();
+    });
+
+    expect(document.activeElement).toBe(outside);
+    expect(overview.getAttribute('tabindex')).toBe('0');
+    expect(lessons.getAttribute('tabindex')).toBe('-1');
+  });
+
+  it('does not expose aria-controls for an unmounted inactive panel', () => {
+    render(
+      <Tabs defaultValue="overview">
+        <TabsList>
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="lessons">Lessons</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview">Overview panel</TabsContent>
+        <TabsContent value="lessons">Lessons panel</TabsContent>
+      </Tabs>,
+    );
+
+    const overview = screen.getByRole('tab', { name: 'Overview' });
+    const lessons = screen.getByRole('tab', { name: 'Lessons' });
+    const panel = screen.getByRole('tabpanel');
+
+    expect(overview.getAttribute('aria-controls')).toBe(panel.id);
+    expect(lessons.hasAttribute('aria-controls')).toBe(false);
+  });
+
+  it('adds aria-controls when an inactive panel becomes mounted', () => {
+    render(
+      <Tabs defaultValue="overview">
+        <TabsList>
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="lessons">Lessons</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview">Overview panel</TabsContent>
+        <TabsContent value="lessons">Lessons panel</TabsContent>
+      </Tabs>,
+    );
+
+    const lessons = screen.getByRole('tab', { name: 'Lessons' });
+
+    expect(lessons.hasAttribute('aria-controls')).toBe(false);
+
+    fireEvent.click(lessons);
+
+    const panel = screen.getByRole('tabpanel');
+
+    expect(lessons.getAttribute('aria-controls')).toBe(panel.id);
+    expect(panel.getAttribute('aria-labelledby')).toBe(lessons.id);
+  });
+
+  it('preserves aria-controls relationships for force-mounted inactive panels', () => {
+    render(
+      <Tabs defaultValue="overview">
+        <TabsList>
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="lessons">Lessons</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview" forceMount>
+          Overview panel
+        </TabsContent>
+
+        <TabsContent value="lessons" forceMount>
+          Lessons panel
+        </TabsContent>
+      </Tabs>,
+    );
+
+    const overview = screen.getByRole('tab', { name: 'Overview' });
+    const lessons = screen.getByRole('tab', { name: 'Lessons' });
+
+    const overviewPanel = document.getElementById(
+      overview.getAttribute('aria-controls') ?? '',
+    );
+
+    const lessonsPanel = document.getElementById(
+      lessons.getAttribute('aria-controls') ?? '',
+    );
+
+    expect(overviewPanel).not.toBeNull();
+    expect(lessonsPanel).not.toBeNull();
+
+    expect(overviewPanel?.hasAttribute('hidden')).toBe(false);
+    expect(lessonsPanel?.hasAttribute('hidden')).toBe(true);
+  });
+
+  it('generates unique tab IDs when multiple tablists contain the same value', () => {
+    render(
+      <Tabs defaultValue="shared">
+        <TabsList label="First navigation">
+          <TabsTrigger value="shared">First shared tab</TabsTrigger>
+          <TabsTrigger value="first-other">First other</TabsTrigger>
+        </TabsList>
+
+        <TabsList label="Second navigation">
+          <TabsTrigger value="shared">Second shared tab</TabsTrigger>
+          <TabsTrigger value="second-other">Second other</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="shared">Shared panel</TabsContent>
+      </Tabs>,
+    );
+
+    const firstTab = screen.getByRole('tab', { name: 'First shared tab' });
+    const secondTab = screen.getByRole('tab', { name: 'Second shared tab' });
+
+    expect(firstTab.id).not.toBe(secondTab.id);
+
+    const allIds = Array.from(document.querySelectorAll('[id]')).map(
+      (element) => element.id,
+    );
+
+    expect(new Set(allIds).size).toBe(allIds.length);
+  });
+
+  it('associates a panel with a registered tab when multiple tablists share a value', () => {
+    render(
+      <Tabs defaultValue="shared">
+        <TabsList label="First navigation">
+          <TabsTrigger value="shared">First shared tab</TabsTrigger>
+        </TabsList>
+
+        <TabsList label="Second navigation">
+          <TabsTrigger value="shared">Second shared tab</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="shared">Shared panel</TabsContent>
+      </Tabs>,
+    );
+
+    const firstTab = screen.getByRole('tab', { name: 'First shared tab' });
+    const panel = screen.getByRole('tabpanel');
+
+    expect(panel.getAttribute('aria-labelledby')).toBe(firstTab.id);
+  });
 });

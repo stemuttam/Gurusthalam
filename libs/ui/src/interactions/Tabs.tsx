@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useId,
   useLayoutEffect,
@@ -19,6 +20,10 @@ interface TabsContextValue {
   baseId: string;
   orientation: TabsOrientation;
   activationMode: TabsActivationMode;
+  mountedPanelValues: ReadonlySet<string>;
+  tabIdsByValue: ReadonlyMap<string, readonly string[]>;
+  registerPanel: (value: string, mounted: boolean) => void;
+  registerTab: (value: string, id: string, mounted: boolean) => void;
 }
 
 interface TabsListContextValue {
@@ -45,9 +50,6 @@ function useTabsContext(componentName: string): TabsContextValue {
 
 /**
  * Converts a tab value into a deterministic ID-safe suffix.
- *
- * Encoding Unicode code points avoids whitespace and punctuation in IDs,
- * while ensuring the same value produces the same tab/panel relationship.
  */
 function createTabIdSuffix(value: string): string {
   if (value.length === 0) {
@@ -85,6 +87,12 @@ export function Tabs({
 }: TabsProps) {
   const baseId = useId();
   const [uncontrolledValue, setUncontrolledValue] = useState(defaultValue);
+  const [mountedPanelValues, setMountedPanelValues] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [tabIdsByValue, setTabIdsByValue] = useState<Map<string, string[]>>(
+    () => new Map(),
+  );
 
   const value = controlledValue ?? uncontrolledValue;
 
@@ -96,12 +104,68 @@ export function Tabs({
     onValueChange?.(nextValue);
   }
 
+  const registerPanel = useCallback((panelValue: string, mounted: boolean) => {
+    setMountedPanelValues((previous) => {
+      const alreadyMounted = previous.has(panelValue);
+
+      if (alreadyMounted === mounted) {
+        return previous;
+      }
+
+      const next = new Set(previous);
+
+      if (mounted) {
+        next.add(panelValue);
+      } else {
+        next.delete(panelValue);
+      }
+
+      return next;
+    });
+  }, []);
+
+  const registerTab = useCallback(
+    (tabValue: string, id: string, mounted: boolean) => {
+      setTabIdsByValue((previous) => {
+        const currentIds = previous.get(tabValue) ?? [];
+        const alreadyRegistered = currentIds.includes(id);
+
+        if (alreadyRegistered === mounted) {
+          return previous;
+        }
+
+        const next = new Map(previous);
+
+        if (mounted) {
+          next.set(tabValue, [...currentIds, id]);
+        } else {
+          const remainingIds = currentIds.filter(
+            (registeredId) => registeredId !== id,
+          );
+
+          if (remainingIds.length === 0) {
+            next.delete(tabValue);
+          } else {
+            next.set(tabValue, remainingIds);
+          }
+        }
+
+        return next;
+      });
+    },
+    [],
+  );
+
   const context: TabsContextValue = {
     value,
     setValue,
     baseId,
     orientation,
     activationMode,
+    mountedPanelValues,
+    tabIdsByValue,
+    registerPanel,
+    registerTab,
   };
 
   const classes = ['gt-tabs', `gt-tabs--${orientation}`, className ?? '']
@@ -137,18 +201,16 @@ export function TabsList({
 
   const listRef = useRef<HTMLDivElement>(null);
 
-  // Every tablist owns its own roving tab stop and focus history.
   const [tabStopValue, setTabStopValue] = useState(value);
   const [focusedValue, setFocusedValue] = useState<string | null>(null);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
 
   /**
-   * Reconcile the tab stop after child insertion, removal, selection changes,
-   * or disabled-state changes.
+   * Reconcile the roving tab stop and recover focus after a focused tab
+   * is removed or disabled.
    *
-   * If a previously focused tab disappears or becomes disabled while focus
-   * remains within the tab interaction, move focus to the nearest enabled
-   * tab at the previous position, falling back to the last enabled tab.
+   * A focused tab remains the tab stop during manual keyboard navigation.
+   * Otherwise, the selected enabled tab is preferred.
    */
   useLayoutEffect(() => {
     const listElement = listRef.current;
@@ -157,53 +219,47 @@ export function TabsList({
       return;
     }
 
-    const enabledTabs = Array.from(
-      listElement.querySelectorAll<HTMLButtonElement>(
-        '[role="tab"]:not(:disabled)',
-      ),
+    const allOwnedTabs = Array.from(
+      listElement.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
     ).filter((tab) => tab.closest('[role="tablist"]') === listElement);
+
+    const enabledTabs = allOwnedTabs.filter((tab) => !tab.disabled);
 
     const selectedTab = enabledTabs.find(
       (tab) => tab.getAttribute('aria-selected') === 'true',
     );
 
-    const fallbackTab = selectedTab ?? enabledTabs[0];
-    const nextTabStopValue = fallbackTab?.dataset.value ?? value;
-
-    setTabStopValue((previousValue) =>
-      previousValue === nextTabStopValue ? previousValue : nextTabStopValue,
-    );
-
-    if (focusedValue === null) {
-      return;
-    }
-
-    const allOwnedTabs = Array.from(
-      listElement.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ).filter((tab) => tab.closest('[role="tablist"]') === listElement);
-
-    const previouslyFocusedTab = allOwnedTabs.find(
-      (tab) => tab.dataset.value === focusedValue,
-    );
-
-    // Keep focus when the previously focused tab is still enabled.
-    if (previouslyFocusedTab && !previouslyFocusedTab.disabled) {
-      return;
-    }
+    const focusedTab = focusedValue
+      ? allOwnedTabs.find((tab) => tab.dataset.value === focusedValue)
+      : undefined;
 
     const activeElement = document.activeElement;
 
-    // Do not steal focus when the user deliberately moved to another element
-    // inside or outside this list. Removed tabs commonly leave focus on body;
-    // disabled tabs may remain activeElement, so both cases need recovery.
+    const focusIsOnTrackedTab =
+      focusedTab !== undefined && activeElement === focusedTab;
+
     const focusIsOnAnotherElementInsideList =
-      listElement.contains(activeElement) &&
-      activeElement !== previouslyFocusedTab;
+      listElement.contains(activeElement) && activeElement !== focusedTab;
 
     const focusWasDeliberatelyMovedOutsideList =
       !listElement.contains(activeElement) &&
       activeElement !== document.body &&
       activeElement !== document.documentElement;
+
+    if (
+      focusIsOnTrackedTab &&
+      focusedTab !== undefined &&
+      !focusedTab.disabled &&
+      focusedValue !== null
+    ) {
+      const nextTabStopValue = focusedValue;
+
+      setTabStopValue((previous) =>
+        previous === nextTabStopValue ? previous : nextTabStopValue,
+      );
+
+      return;
+    }
 
     if (
       focusIsOnAnotherElementInsideList ||
@@ -212,26 +268,55 @@ export function TabsList({
       return;
     }
 
-    if (enabledTabs.length === 0) {
+    if (focusedValue !== null && enabledTabs.length === 0) {
       setFocusedValue(null);
       setFocusedIndex(null);
       return;
     }
 
-    const fallbackIndex = Math.min(focusedIndex ?? 0, enabledTabs.length - 1);
+    if (focusedValue !== null) {
+      const previouslyFocusedTab = allOwnedTabs.find(
+        (tab) => tab.dataset.value === focusedValue,
+      );
 
-    const nextFocusedTab = enabledTabs[fallbackIndex];
+      if (!previouslyFocusedTab || previouslyFocusedTab.disabled) {
+        if (enabledTabs.length === 0) {
+          setFocusedValue(null);
+          setFocusedIndex(null);
+          return;
+        }
 
-    if (!nextFocusedTab) {
-      setFocusedValue(null);
-      setFocusedIndex(null);
-      return;
+        const fallbackIndex = Math.min(
+          focusedIndex ?? 0,
+          enabledTabs.length - 1,
+        );
+
+        const nextFocusedTab = enabledTabs[fallbackIndex];
+
+        if (nextFocusedTab) {
+          nextFocusedTab.focus();
+          setFocusedValue(nextFocusedTab.dataset.value ?? null);
+          setFocusedIndex(fallbackIndex);
+          setTabStopValue(nextFocusedTab.dataset.value ?? value);
+          return;
+        }
+      }
     }
 
-    nextFocusedTab.focus();
-    setFocusedValue(nextFocusedTab.dataset.value ?? null);
-    setFocusedIndex(fallbackIndex);
-  }, [children, focusedIndex, focusedValue, value]);
+    const currentTabStop = enabledTabs.find(
+      (tab) => tab.dataset.value === tabStopValue,
+    );
+
+    // When no tab currently owns focus, prefer the selected enabled tab.
+    // This also restores the selected tab when it becomes enabled again.
+    const nextTabStop = selectedTab ?? currentTabStop ?? enabledTabs[0];
+
+    const nextTabStopValue = nextTabStop?.dataset.value ?? value;
+
+    setTabStopValue((previous) =>
+      previous === nextTabStopValue ? previous : nextTabStopValue,
+    );
+  }, [children, focusedIndex, focusedValue, tabStopValue, value]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     onKeyDown?.(event);
@@ -240,7 +325,7 @@ export function TabsList({
       return;
     }
 
-    // A nested tablist owns its own keyboard interaction.
+    // Nested tablists own their keyboard interaction.
     if (
       event.target instanceof Element &&
       event.target.closest('[role="tablist"]') !== event.currentTarget
@@ -248,20 +333,19 @@ export function TabsList({
       return;
     }
 
-    const keys =
+    const navigationKeys =
       orientation === 'horizontal'
         ? ['ArrowLeft', 'ArrowRight']
         : ['ArrowUp', 'ArrowDown'];
 
     if (
-      !keys.includes(event.key) &&
+      !navigationKeys.includes(event.key) &&
       event.key !== 'Home' &&
       event.key !== 'End'
     ) {
       return;
     }
 
-    // Only include enabled tabs directly owned by this tablist.
     const tabs = Array.from(
       event.currentTarget.querySelectorAll<HTMLButtonElement>(
         '[role="tab"]:not(:disabled)',
@@ -300,10 +384,12 @@ export function TabsList({
     event.preventDefault();
     nextTab.focus();
 
-    if (activationMode === 'automatic') {
-      const nextValue = nextTab.dataset.value;
+    const nextValue = nextTab.dataset.value;
 
-      if (nextValue !== undefined) {
+    if (nextValue !== undefined) {
+      setTabStopValue(nextValue);
+
+      if (activationMode === 'automatic') {
         setValue(nextValue);
       }
     }
@@ -316,14 +402,28 @@ export function TabsList({
       return;
     }
 
-    // Preserve focus history for browser-driven focus loss caused by removal
-    // or disabling. Clear it when focus deliberately moves to another element.
     if (
       event.relatedTarget instanceof Node &&
       !event.currentTarget.contains(event.relatedTarget)
     ) {
       setFocusedValue(null);
       setFocusedIndex(null);
+
+      const enabledTabs = Array.from(
+        event.currentTarget.querySelectorAll<HTMLButtonElement>(
+          '[role="tab"]:not(:disabled)',
+        ),
+      ).filter(
+        (tab) => tab.closest('[role="tablist"]') === event.currentTarget,
+      );
+
+      const selectedTab = enabledTabs.find(
+        (tab) => tab.getAttribute('aria-selected') === 'true',
+      );
+
+      setTabStopValue(
+        selectedTab?.dataset.value ?? enabledTabs[0]?.dataset.value ?? value,
+      );
     }
   }
 
@@ -379,13 +479,25 @@ export function TabsTrigger({
 }: TabsTriggerProps) {
   const context = useTabsContext('TabsTrigger');
   const listContext = useContext(TabsListContext);
+  const instanceId = useId();
 
   const selected = context.value === value;
-  const triggerId = `${context.baseId}-tab-${createTabIdSuffix(value)}`;
+
+  const triggerId = `${context.baseId}-tab-${createTabIdSuffix(value)}-${createTabIdSuffix(instanceId)}`;
   const panelId = `${context.baseId}-panel-${createTabIdSuffix(value)}`;
 
   const isTabStop =
-    !disabled && (selected || listContext?.tabStopValue === value);
+    !disabled &&
+    (listContext?.tabStopValue === value ||
+      (listContext?.tabStopValue === undefined && selected));
+
+  useLayoutEffect(() => {
+    context.registerTab(value, triggerId, true);
+
+    return () => {
+      context.registerTab(value, triggerId, false);
+    };
+  }, [context.registerTab, triggerId, value]);
 
   const classes = [
     'gt-tabs__trigger',
@@ -404,7 +516,9 @@ export function TabsTrigger({
       className={classes}
       data-value={value}
       aria-selected={selected}
-      aria-controls={panelId}
+      aria-controls={
+        context.mountedPanelValues.has(value) ? panelId : undefined
+      }
       tabIndex={isTabStop ? 0 : -1}
       disabled={disabled}
       onFocus={(event) => {
@@ -428,6 +542,7 @@ export function TabsTrigger({
 
         const index = enabledTabs.indexOf(event.currentTarget);
 
+        listContext.setTabStopValue(value);
         listContext.setFocusedValue(value);
         listContext.setFocusedIndex(index >= 0 ? index : null);
       }}
@@ -435,6 +550,7 @@ export function TabsTrigger({
         onClick?.(event);
 
         if (!event.defaultPrevented && !disabled) {
+          listContext?.setTabStopValue(value);
           context.setValue(value);
         }
       }}
@@ -459,7 +575,23 @@ export function TabsContent({
 }: TabsContentProps) {
   const context = useTabsContext('TabsContent');
   const selected = context.value === value;
+
   const idSuffix = createTabIdSuffix(value);
+  const panelId = `${context.baseId}-panel-${idSuffix}`;
+
+  const labelledBy = context.tabIdsByValue.get(value)?.[0];
+
+  useLayoutEffect(() => {
+    const shouldMount = selected || forceMount;
+
+    context.registerPanel(value, shouldMount);
+
+    return () => {
+      if (shouldMount) {
+        context.registerPanel(value, false);
+      }
+    };
+  }, [context.registerPanel, forceMount, selected, value]);
 
   if (!selected && !forceMount) {
     return null;
@@ -472,10 +604,10 @@ export function TabsContent({
   return (
     <div
       {...props}
-      id={`${context.baseId}-panel-${idSuffix}`}
+      id={panelId}
       className={classes}
       role="tabpanel"
-      aria-labelledby={`${context.baseId}-tab-${idSuffix}`}
+      aria-labelledby={labelledBy}
       hidden={!selected}
       tabIndex={0}
     >

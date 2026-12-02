@@ -58,14 +58,12 @@ export function Tooltip({
       ).join(' ')
     : existingDescription;
 
-  // Reset Escape dismissal after the trigger is neither focused nor hovered.
   useEffect(() => {
     if (!focused && !hovered) {
       setDismissed(false);
     }
   }, [focused, hovered]);
 
-  // Disabling a tooltip also clears its interaction state.
   useEffect(() => {
     if (disabled) {
       setFocused(false);
@@ -112,6 +110,8 @@ export function Tooltip({
         }
 
         if (event.key === 'Escape' && open) {
+          event.preventDefault();
+          event.stopPropagation();
           setDismissed(true);
         }
       }}

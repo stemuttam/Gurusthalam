@@ -15,6 +15,13 @@ import {
   type RefObject,
 } from 'react';
 
+import {
+  useDialogOverlayScope,
+  isTopmostOverlayLayer,
+  registerOverlayLayer,
+  type RegisteredOverlayLayer,
+} from './overlay-layer.js';
+
 export type PopoverSide = 'top' | 'right' | 'bottom' | 'left';
 
 export type PopoverAlign = 'start' | 'center' | 'end';
@@ -28,12 +35,6 @@ interface PopoverContextValue {
 }
 
 const PopoverContext = createContext<PopoverContextValue | null>(null);
-
-/**
- * Tracks open Popovers in activation order so nested Popovers can coordinate
- * Escape handling. The last registered Popover is the topmost one.
- */
-const openPopoverStack: symbol[] = [];
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -96,7 +97,9 @@ export function Popover({
   const rootRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLButtonElement | null>(null);
   const restoreFocusOnCloseRef = useRef(true);
-  const stackTokenRef = useRef(Symbol('popover'));
+  const layerRef = useRef<RegisteredOverlayLayer | null>(null);
+
+  const dialogScope = useDialogOverlayScope();
 
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
 
@@ -126,15 +129,45 @@ export function Popover({
   const contentId = `${id}-content`;
   const triggerId = `${id}-trigger`;
 
+  /*
+   * Register an open Popover in the shared overlay stack. This replaces the
+   * component-local stack so Dialog, Popover, and CommandMenu agree on which
+   * layer owns Escape.
+   */
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+
+    const root = rootRef.current;
+
+    if (!root) {
+      return;
+    }
+
+    const registration = registerOverlayLayer({
+      element: root,
+      kind: 'popover',
+      owner: dialogScope?.dialogRef.current ?? null,
+    });
+
+    layerRef.current = registration;
+
+    return () => {
+      registration.unregister();
+
+      if (layerRef.current === registration) {
+        layerRef.current = null;
+      }
+    };
+  }, [open, dialogScope]);
+
   useEffect(() => {
     if (!open) {
       return;
     }
 
     restoreFocusOnCloseRef.current = true;
-
-    const stackToken = stackTokenRef.current;
-    openPopoverStack.push(stackToken);
 
     const root = rootRef.current;
 
@@ -154,31 +187,30 @@ export function Popover({
         event.target instanceof Node &&
         !currentRoot.contains(event.target)
       ) {
-        // The outside target should receive focus naturally.
         restoreFocusOnCloseRef.current = false;
         setOpen(false);
       }
     }
 
     function handleKeyDown(event: globalThis.KeyboardEvent) {
+      // Respect an Escape event already handled by a child or consumer.
+      if (event.defaultPrevented) {
+        return;
+      }
+
       if (event.key !== 'Escape') {
         return;
       }
 
-      // Only the topmost open Popover may respond to Escape.
-      if (openPopoverStack[openPopoverStack.length - 1] !== stackToken) {
-        return;
-      }
-
       const currentRoot = rootRef.current;
+      const layer = layerRef.current;
 
-      if (!currentRoot) {
+      if (!currentRoot || !layer || !isTopmostOverlayLayer(layer.token)) {
         return;
       }
 
       event.preventDefault();
       event.stopPropagation();
-
       setOpen(false);
     }
 
@@ -188,12 +220,6 @@ export function Popover({
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
-
-      const stackIndex = openPopoverStack.lastIndexOf(stackToken);
-
-      if (stackIndex !== -1) {
-        openPopoverStack.splice(stackIndex, 1);
-      }
 
       const returnFocus = returnFocusRef.current;
 

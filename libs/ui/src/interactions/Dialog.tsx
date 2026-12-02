@@ -1,14 +1,26 @@
 import {
-  createContext,
+  useCallback,
   useContext,
   useEffect,
   useId,
+  useMemo,
   useRef,
   type HTMLAttributes,
   type ReactNode,
-  type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
+
+import {
+  DialogOverlayScopeContext,
+  getOwnedPortalRoots,
+  isBodyChildOwnedByDialog,
+  isTopmostOverlayLayer,
+  isWithinOverlayScope,
+  registerOverlayLayer,
+  registerOwnedPortalRoot,
+  type DialogOverlayScope,
+  type RegisteredOverlayLayer,
+} from './overlay-layer.js';
 
 export interface DialogProps extends Omit<
   HTMLAttributes<HTMLDivElement>,
@@ -45,8 +57,6 @@ const NON_CONTENT_BODY_ELEMENTS = new Set([
   'TITLE',
 ]);
 
-type DialogRef = RefObject<HTMLDivElement | null>;
-
 interface DialogStackEntry {
   element: HTMLElement;
   parent: HTMLElement | null;
@@ -60,8 +70,6 @@ interface ElementIsolationSnapshot {
   ownInertPropertyValue: unknown;
   ariaHidden: string | null;
 }
-
-const DialogContext = createContext<DialogRef | null>(null);
 
 const openDialogs: DialogStackEntry[] = [];
 
@@ -139,8 +147,6 @@ function setElementInert(element: HTMLElement, inert: boolean): void {
     element.removeAttribute('inert');
   }
 
-  // Explicitly maintain the property for environments without native
-  // reflected HTMLElement.inert support, including JSDOM.
   (element as HTMLElement & { inert: boolean }).inert = inert;
 }
 
@@ -184,9 +190,10 @@ function refreshModalIsolation(): void {
     return;
   }
 
+  const activeDialog = getTopmostDialog();
   const activeOverlay = getActiveDialogOverlay();
 
-  if (!activeOverlay) {
+  if (!activeDialog || !activeOverlay) {
     return;
   }
 
@@ -201,7 +208,10 @@ function refreshModalIsolation(): void {
 
     rememberIsolationState(child);
 
-    if (child === activeOverlay) {
+    if (
+      child === activeOverlay ||
+      isBodyChildOwnedByDialog(activeDialog, child)
+    ) {
       restoreIsolationState(child);
       continue;
     }
@@ -309,23 +319,50 @@ function isElementVisible(element: HTMLElement): boolean {
   return element.getClientRects().length > 0;
 }
 
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  return Array.from(
-    container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-  ).filter(isElementVisible);
-}
+function getFocusableElements(
+  containers: readonly HTMLElement[],
+): HTMLElement[] {
+  const elements = new Set<HTMLElement>();
 
-function focusInitialElement(container: HTMLElement): void {
-  const explicitAutofocus = container.querySelector<HTMLElement>('[autofocus]');
+  for (const container of containers) {
+    if (container.matches(FOCUSABLE_SELECTOR)) {
+      elements.add(container);
+    }
 
-  if (explicitAutofocus && isElementVisible(explicitAutofocus)) {
-    explicitAutofocus.focus();
-    return;
+    for (const element of container.querySelectorAll<HTMLElement>(
+      FOCUSABLE_SELECTOR,
+    )) {
+      elements.add(element);
+    }
   }
 
-  const focusableElements = getFocusableElements(container);
+  return Array.from(elements).filter(isElementVisible);
+}
 
-  (focusableElements[0] ?? container).focus();
+function getDialogFocusContainers(dialog: HTMLElement): HTMLElement[] {
+  return [dialog, ...getOwnedPortalRoots(dialog)];
+}
+
+function dialogContainsTarget(dialog: HTMLElement, target: Node): boolean {
+  return isWithinOverlayScope(dialog, target);
+}
+
+function focusInitialElement(dialog: HTMLElement): void {
+  const containers = getDialogFocusContainers(dialog);
+
+  for (const container of containers) {
+    const explicitAutofocus =
+      container.querySelector<HTMLElement>('[autofocus]');
+
+    if (explicitAutofocus && isElementVisible(explicitAutofocus)) {
+      explicitAutofocus.focus();
+      return;
+    }
+  }
+
+  const focusableElements = getFocusableElements(containers);
+
+  (focusableElements[0] ?? dialog).focus();
 }
 
 function restoreFocusAfterClose(previousFocus: HTMLElement | null): void {
@@ -335,7 +372,7 @@ function restoreFocusAfterClose(previousFocus: HTMLElement | null): void {
 
   const topmostDialog = getTopmostDialog();
 
-  if (topmostDialog && !topmostDialog.contains(previousFocus)) {
+  if (topmostDialog && !dialogContainsTarget(topmostDialog, previousFocus)) {
     return;
   }
 
@@ -363,12 +400,54 @@ export function Dialog({
   const descriptionId = useId();
 
   const dialogRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const layerRef = useRef<RegisteredOverlayLayer | null>(null);
+  const unregisterParentPortalRef = useRef<(() => void) | null>(null);
 
-  const parentDialogRef = useContext(DialogContext);
+  const parentScope = useContext(DialogOverlayScopeContext);
+  const parentDialogRef = parentScope?.dialogRef ?? null;
 
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
+
+  const registerPortalRoot = useCallback((root: HTMLElement) => {
+    const owner = dialogRef.current;
+
+    if (!owner) {
+      return () => undefined;
+    }
+
+    const unregister = registerOwnedPortalRoot(owner, root);
+    refreshModalIsolation();
+
+    return () => {
+      unregister();
+      refreshModalIsolation();
+    };
+  }, []);
+
+  const contains = useCallback((target: Node) => {
+    const dialog = dialogRef.current;
+
+    return Boolean(dialog && dialogContainsTarget(dialog, target));
+  }, []);
+
+  const getPortalRoots = useCallback(() => {
+    const dialog = dialogRef.current;
+
+    return dialog ? getOwnedPortalRoots(dialog) : [];
+  }, []);
+
+  const scope = useMemo<DialogOverlayScope>(
+    () => ({
+      dialogRef,
+      registerPortalRoot,
+      contains,
+      getPortalRoots,
+    }),
+    [contains, getPortalRoots, registerPortalRoot],
+  );
 
   useEffect(() => {
     if (!open) {
@@ -376,8 +455,9 @@ export function Dialog({
     }
 
     const dialog = dialogRef.current;
+    const overlay = overlayRef.current;
 
-    if (!dialog) {
+    if (!dialog || !overlay) {
       return;
     }
 
@@ -388,18 +468,41 @@ export function Dialog({
 
     registerDialog(dialog, parentDialogRef?.current ?? null);
 
-    // Only the active dialog moves focus. Focus is moved before the
-    // background is marked aria-hidden or inert.
+    const layer = registerOverlayLayer({
+      element: dialog,
+      kind: 'dialog',
+      owner: parentDialogRef?.current ?? null,
+    });
+
+    layerRef.current = layer;
+
+    if (parentScope) {
+      unregisterParentPortalRef.current =
+        parentScope.registerPortalRoot(overlay);
+    }
+
     if (isTopmostDialog(dialog)) {
       focusInitialElement(dialog);
     }
 
     startModalIsolation();
 
-    function handleKeyDown(event: KeyboardEvent): void {
-      const currentDialog = dialogRef.current;
+    function handleKeyDown(event: globalThis.KeyboardEvent): void {
+      // A child component or consumer may already have claimed this event.
+      // Do not let the containing Dialog process it again.
+      if (event.defaultPrevented) {
+        return;
+      }
 
-      if (!currentDialog || !isTopmostDialog(currentDialog)) {
+      const currentDialog = dialogRef.current;
+      const currentLayer = layerRef.current;
+
+      if (
+        !currentDialog ||
+        !currentLayer ||
+        !isTopmostDialog(currentDialog) ||
+        !isTopmostOverlayLayer(currentLayer.token)
+      ) {
         return;
       }
 
@@ -414,7 +517,9 @@ export function Dialog({
         return;
       }
 
-      const elements = getFocusableElements(currentDialog);
+      const elements = getFocusableElements(
+        getDialogFocusContainers(currentDialog),
+      );
 
       if (elements.length === 0) {
         event.preventDefault();
@@ -430,20 +535,17 @@ export function Dialog({
       }
 
       const activeElement = document.activeElement;
+      const focusIsInside =
+        activeElement instanceof Node &&
+        dialogContainsTarget(currentDialog, activeElement);
 
-      if (
-        event.shiftKey &&
-        (activeElement === first || !currentDialog.contains(activeElement))
-      ) {
+      if (event.shiftKey && (activeElement === first || !focusIsInside)) {
         event.preventDefault();
         last.focus();
         return;
       }
 
-      if (
-        !event.shiftKey &&
-        (activeElement === last || !currentDialog.contains(activeElement))
-      ) {
+      if (!event.shiftKey && (activeElement === last || !focusIsInside)) {
         event.preventDefault();
         first.focus();
       }
@@ -456,7 +558,7 @@ export function Dialog({
         !currentDialog ||
         !isTopmostDialog(currentDialog) ||
         !(event.target instanceof Node) ||
-        currentDialog.contains(event.target)
+        dialogContainsTarget(currentDialog, event.target)
       ) {
         return;
       }
@@ -471,6 +573,12 @@ export function Dialog({
       document.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('focusin', handleFocusIn);
 
+      unregisterParentPortalRef.current?.();
+      unregisterParentPortalRef.current = null;
+
+      layerRef.current?.unregister();
+      layerRef.current = null;
+
       const wasTopmost = unregisterDialog(dialog);
 
       if (wasTopmost) {
@@ -479,7 +587,7 @@ export function Dialog({
 
       previousFocusRef.current = null;
     };
-  }, [open, parentDialogRef]);
+  }, [open, parentDialogRef, parentScope]);
 
   if (!open || typeof document === 'undefined') {
     return null;
@@ -488,9 +596,10 @@ export function Dialog({
   const classes = ['gt-dialog', className ?? ''].filter(Boolean).join(' ');
 
   return (
-    <DialogContext.Provider value={dialogRef}>
+    <DialogOverlayScopeContext.Provider value={scope}>
       {createPortal(
         <div
+          ref={overlayRef}
           className="gt-dialog-overlay"
           data-testid="gt-dialog-overlay"
           onMouseDown={(event) => {
@@ -557,6 +666,6 @@ export function Dialog({
         </div>,
         document.body,
       )}
-    </DialogContext.Provider>
+    </DialogOverlayScopeContext.Provider>
   );
 }

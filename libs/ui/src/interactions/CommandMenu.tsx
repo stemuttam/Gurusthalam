@@ -14,6 +14,13 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 
+import {
+  useDialogOverlayScope,
+  isTopmostOverlayLayer,
+  registerOverlayLayer,
+  type RegisteredOverlayLayer,
+} from './overlay-layer.js';
+
 interface CommandMenuContextValue {
   open: boolean;
   setOpen: (open: boolean) => void;
@@ -24,6 +31,7 @@ interface CommandMenuContextValue {
   inputId: string;
   listId: string;
   rootRef: RefObject<HTMLDivElement | null>;
+  layerRef: RefObject<RegisteredOverlayLayer | null>;
   portalContainer: HTMLDivElement | null;
   matchingCount: number;
   registerItem: (id: string, matches: boolean) => void;
@@ -89,11 +97,14 @@ export function CommandMenu({
 }: CommandMenuProps) {
   const id = useId();
   const parentContext = useContext(CommandMenuContext);
+  const dialogScope = useDialogOverlayScope();
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const layerRef = useRef<RegisteredOverlayLayer | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const restoreFocusOnCloseRef = useRef(true);
   const nestedRootsRef = useRef(new Set<HTMLDivElement>());
+  const unregisterDialogPortalRef = useRef<(() => void) | null>(null);
 
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(
     null,
@@ -186,9 +197,8 @@ export function CommandMenu({
   const listId = `${id}-list`;
 
   /*
-   * A nested CommandMenu must not be rendered inside its parent's listbox.
-   * Portals preserve the React context hierarchy while moving the DOM root
-   * outside the ancestor listbox.
+   * Nested CommandMenus portal to body so their listboxes are not nested
+   * inside an ancestor listbox.
    */
   useEffect(() => {
     if (!parentContext || !open) {
@@ -200,9 +210,9 @@ export function CommandMenu({
   }, [open, parentContext?.registerNestedRoot]);
 
   /*
-   * Register this menu's portal root with its parent. Registration propagates
-   * through ancestors so every ancestor recognizes descendant menus as
-   * internal pointer interactions.
+   * Propagate nested-root registration through all CommandMenu ancestors.
+   * This prevents an ancestor menu from treating a nested menu interaction
+   * as an outside pointer interaction.
    */
   useEffect(() => {
     const root = rootRef.current;
@@ -224,8 +234,61 @@ export function CommandMenu({
   ]);
 
   /*
-   * Focus management starts only after the root exists. This is important
-   * for nested menus because their portal target is established in an effect.
+   * Register the menu portal with the nearest Dialog. This makes the portal
+   * part of the Dialog's focus and accessibility scope.
+   */
+  useEffect(() => {
+    const root = rootRef.current;
+    const owner = dialogScope?.dialogRef.current;
+
+    if (!open || !root || !owner || !dialogScope) {
+      return;
+    }
+
+    const unregister = dialogScope.registerPortalRoot(root);
+    unregisterDialogPortalRef.current = unregister;
+
+    return () => {
+      unregister();
+
+      if (unregisterDialogPortalRef.current === unregister) {
+        unregisterDialogPortalRef.current = null;
+      }
+    };
+  }, [open, portalContainer, dialogScope]);
+
+  /*
+   * Register the open menu as a shared overlay layer. Its owner is the
+   * nearest Dialog, if one exists.
+   */
+  useEffect(() => {
+    const root = rootRef.current;
+
+    if (!open || !root) {
+      return;
+    }
+
+    const registration = registerOverlayLayer({
+      element: root,
+      kind: 'command-menu',
+      owner: dialogScope?.dialogRef.current ?? null,
+    });
+
+    layerRef.current = registration;
+
+    return () => {
+      registration.unregister();
+
+      if (layerRef.current === registration) {
+        layerRef.current = null;
+      }
+    };
+  }, [open, portalContainer, dialogScope]);
+
+  /*
+   * Focus management starts after the root has mounted. On close, focus
+   * returns to the element that was active immediately before opening,
+   * unless an outside pointer interaction should receive focus instead.
    */
   useEffect(() => {
     if (!open || !rootRef.current) {
@@ -253,7 +316,6 @@ export function CommandMenu({
       }
 
       const root = rootRef.current;
-
       const insideOwnRoot = Boolean(root?.contains(target));
 
       const insideNestedRoot = Array.from(nestedRootsRef.current).some(
@@ -291,6 +353,7 @@ export function CommandMenu({
     inputId,
     listId,
     rootRef,
+    layerRef,
     portalContainer,
     matchingCount: Array.from(matchingItems.values()).filter(Boolean).length,
     registerItem,
@@ -420,7 +483,14 @@ export function CommandMenuInput({
     }
 
     if (event.key === 'Escape') {
+      const layer = context.layerRef.current;
+
+      if (layer && !isTopmostOverlayLayer(layer.token)) {
+        return;
+      }
+
       event.preventDefault();
+      event.stopPropagation();
       context.setOpen(false);
     }
   }

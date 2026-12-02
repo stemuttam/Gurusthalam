@@ -19,6 +19,7 @@ interface DropdownMenuContextValue {
   setOpen: (open: boolean) => void;
   menuId: string;
   triggerId: string;
+  isSubmenu: boolean;
   focusItem: (position: MenuFocusPosition) => void;
   scheduleCloseAfterTab: () => void;
   cancelScheduledClose: () => void;
@@ -60,6 +61,11 @@ export function DropdownMenu({
   className,
   ...props
 }: DropdownMenuProps) {
+  // Read the parent context before providing this menu's own context.
+  // This allows nested instances to expose submenu-specific semantics.
+  const parentContext = useContext(DropdownMenuContext);
+  const isSubmenu = parentContext !== null;
+
   const id = useId();
   const [open, setOpen] = useState(defaultOpen);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -103,8 +109,8 @@ export function DropdownMenu({
       return;
     }
 
-    // Resolve this menu by its own ID. Do not search the root indiscriminately:
-    // nested DropdownMenu instances may render their own menu items below it.
+    // Resolve this menu by its own ID. Nested menus must not be mistaken
+    // for items owned by this menu.
     const menu = document.getElementById(menuId);
     const ownedMenu = menu && rootRef.current?.contains(menu) ? menu : null;
 
@@ -149,6 +155,7 @@ export function DropdownMenu({
     setOpen,
     menuId,
     triggerId,
+    isSubmenu,
     focusItem,
     scheduleCloseAfterTab,
     cancelScheduledClose,
@@ -185,12 +192,14 @@ export function DropdownMenuTrigger({
       {...props}
       id={context.triggerId}
       type="button"
+      role={context.isSubmenu ? 'menuitem' : undefined}
+      tabIndex={context.isSubmenu ? -1 : undefined}
       className={['gt-dropdown__trigger', className ?? '']
         .filter(Boolean)
         .join(' ')}
       aria-haspopup="menu"
       aria-expanded={context.open}
-      aria-controls={context.menuId}
+      aria-controls={context.open ? context.menuId : undefined}
       onClick={(event) => {
         onClick?.(event);
 
@@ -214,13 +223,36 @@ export function DropdownMenuTrigger({
           return;
         }
 
+        if (context.isSubmenu) {
+          // ArrowUp and ArrowDown belong to the parent menu's navigation.
+          // Allow them to bubble so the parent menu can move focus between
+          // its own enabled menu items.
+          if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+            return;
+          }
+
+          // ArrowRight opens a nested submenu.
+          if (event.key === 'ArrowRight') {
+            event.preventDefault();
+            event.stopPropagation();
+            context.cancelScheduledClose();
+            context.setOpen(true);
+            context.focusItem('first');
+          }
+
+          return;
+        }
+
+        // Top-level menu trigger keyboard behavior.
         if (event.key === 'ArrowDown') {
           event.preventDefault();
+          event.stopPropagation();
           context.cancelScheduledClose();
           context.setOpen(true);
           context.focusItem('first');
         } else if (event.key === 'ArrowUp') {
           event.preventDefault();
+          event.stopPropagation();
           context.cancelScheduledClose();
           context.setOpen(true);
           context.focusItem('last');
@@ -252,6 +284,12 @@ export function DropdownMenuContent({
     return null;
   }
 
+  function closeThisMenuAndRestoreFocus() {
+    context.cancelScheduledClose();
+    context.setOpen(false);
+    document.getElementById(context.triggerId)?.focus();
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     onKeyDown?.(event);
 
@@ -260,7 +298,7 @@ export function DropdownMenuContent({
     }
 
     // A nested menu owns its keyboard interaction. Without this boundary,
-    // bubbled keys can also move focus in or dismiss an ancestor menu.
+    // bubbled keys could also move focus in or dismiss an ancestor menu.
     event.stopPropagation();
 
     const items = getEnabledMenuItems(event.currentTarget);
@@ -268,9 +306,13 @@ export function DropdownMenuContent({
 
     if (event.key === 'Escape') {
       event.preventDefault();
-      context.cancelScheduledClose();
-      context.setOpen(false);
-      document.getElementById(context.triggerId)?.focus();
+      closeThisMenuAndRestoreFocus();
+      return;
+    }
+
+    if (event.key === 'ArrowLeft' && context.isSubmenu) {
+      event.preventDefault();
+      closeThisMenuAndRestoreFocus();
       return;
     }
 

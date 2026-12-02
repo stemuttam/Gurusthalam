@@ -363,7 +363,7 @@ describe('DropdownMenu', () => {
       </DropdownMenu>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Nested actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Nested actions' }));
 
     const nestedMenu = screen.getAllByRole('menu')[1];
 
@@ -405,7 +405,7 @@ describe('DropdownMenu', () => {
       </DropdownMenu>,
     );
 
-    const nestedTrigger = screen.getByRole('button', {
+    const nestedTrigger = screen.getByRole('menuitem', {
       name: 'Nested actions',
     });
 
@@ -435,5 +435,260 @@ describe('DropdownMenu', () => {
     expect(
       screen.getByRole('menuitem', { name: 'Parent action' }),
     ).toBeTruthy();
+  });
+
+  it('exposes nested triggers as accessible submenu menuitems', () => {
+    render(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>Parent actions</DropdownMenuTrigger>
+
+        <DropdownMenuContent>
+          <DropdownMenuItem>Parent action</DropdownMenuItem>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger>Nested actions</DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem>Nested action</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    const nestedTrigger = screen.getByRole('menuitem', {
+      name: 'Nested actions',
+    });
+
+    expect(nestedTrigger.getAttribute('aria-haspopup')).toBe('menu');
+    expect(nestedTrigger.getAttribute('aria-expanded')).toBe('false');
+    expect(nestedTrigger.hasAttribute('aria-controls')).toBe(false);
+  });
+
+  it('adds the submenu controls relationship only while the submenu is open', () => {
+    render(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>Parent actions</DropdownMenuTrigger>
+
+        <DropdownMenuContent>
+          <DropdownMenu>
+            <DropdownMenuTrigger>Nested actions</DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem>Nested action</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    const nestedTrigger = screen.getByRole('menuitem', {
+      name: 'Nested actions',
+    });
+
+    expect(nestedTrigger.hasAttribute('aria-controls')).toBe(false);
+
+    fireEvent.click(nestedTrigger);
+
+    const nestedMenu = screen.getByRole('menu', {
+      name: 'Nested actions',
+    });
+
+    expect(nestedTrigger.getAttribute('aria-expanded')).toBe('true');
+    expect(nestedTrigger.getAttribute('aria-controls')).toBe(nestedMenu.id);
+    expect(nestedMenu.getAttribute('aria-labelledby')).toBe(nestedTrigger.id);
+  });
+
+  it('includes nested submenu triggers in parent menu keyboard navigation', () => {
+    render(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>Parent actions</DropdownMenuTrigger>
+
+        <DropdownMenuContent>
+          <DropdownMenuItem>Parent action</DropdownMenuItem>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger>Nested actions</DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem>Nested action</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    const parentAction = screen.getByRole('menuitem', {
+      name: 'Parent action',
+    });
+    const nestedTrigger = screen.getByRole('menuitem', {
+      name: 'Nested actions',
+    });
+    const parentMenu = screen.getByRole('menu', {
+      name: 'Parent actions',
+    });
+
+    parentAction.focus();
+    fireEvent.keyDown(parentMenu, { key: 'ArrowDown' });
+
+    expect(document.activeElement).toBe(nestedTrigger);
+  });
+
+  it('opens a focused submenu with ArrowRight and focuses its first item', () => {
+    render(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>Parent actions</DropdownMenuTrigger>
+
+        <DropdownMenuContent>
+          <DropdownMenuItem>Parent action</DropdownMenuItem>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger>Nested actions</DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem>Nested first action</DropdownMenuItem>
+              <DropdownMenuItem>Nested second action</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    const nestedTrigger = screen.getByRole('menuitem', {
+      name: 'Nested actions',
+    });
+
+    nestedTrigger.focus();
+
+    fireEvent.keyDown(nestedTrigger, { key: 'ArrowRight' });
+
+    expect(nestedTrigger.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(
+      screen.getByRole('menuitem', { name: 'Nested first action' }),
+    );
+  });
+
+  it('closes a submenu with ArrowLeft and restores focus to its trigger', () => {
+    render(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>Parent actions</DropdownMenuTrigger>
+
+        <DropdownMenuContent>
+          <DropdownMenuItem>Parent action</DropdownMenuItem>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger>Nested actions</DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem>Nested action</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    const nestedTrigger = screen.getByRole('menuitem', {
+      name: 'Nested actions',
+    });
+
+    fireEvent.click(nestedTrigger);
+
+    const nestedMenu = screen.getByRole('menu', {
+      name: 'Nested actions',
+    });
+    const nestedItem = screen.getByRole('menuitem', {
+      name: 'Nested action',
+    });
+
+    nestedItem.focus();
+    fireEvent.keyDown(nestedMenu, { key: 'ArrowLeft' });
+
+    expect(screen.getAllByRole('menu')).toHaveLength(1);
+    expect(nestedTrigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(nestedTrigger);
+    expect(
+      screen.getByRole('menuitem', { name: 'Parent action' }),
+    ).toBeTruthy();
+  });
+
+  it('does not let ArrowLeft in a root menu close that root menu', () => {
+    render(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>Parent actions</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem>Parent action</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    const parentMenu = screen.getByRole('menu', {
+      name: 'Parent actions',
+    });
+
+    fireEvent.keyDown(parentMenu, { key: 'ArrowLeft' });
+
+    expect(screen.getByRole('menu')).toBe(parentMenu);
+  });
+  it('moves to the next parent menu item with ArrowDown on a submenu trigger', () => {
+    render(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>Parent actions</DropdownMenuTrigger>
+
+        <DropdownMenuContent>
+          <DropdownMenuItem>First parent action</DropdownMenuItem>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger>Nested actions</DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem>Nested action</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <DropdownMenuItem>Last parent action</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    const nestedTrigger = screen.getByRole('menuitem', {
+      name: 'Nested actions',
+    });
+
+    const lastParentItem = screen.getByRole('menuitem', {
+      name: 'Last parent action',
+    });
+
+    nestedTrigger.focus();
+    fireEvent.keyDown(nestedTrigger, { key: 'ArrowDown' });
+
+    expect(document.activeElement).toBe(lastParentItem);
+    expect(nestedTrigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('moves to the previous parent menu item with ArrowUp on a submenu trigger', () => {
+    render(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>Parent actions</DropdownMenuTrigger>
+
+        <DropdownMenuContent>
+          <DropdownMenuItem>First parent action</DropdownMenuItem>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger>Nested actions</DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem>Nested action</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    const nestedTrigger = screen.getByRole('menuitem', {
+      name: 'Nested actions',
+    });
+
+    const firstParentItem = screen.getByRole('menuitem', {
+      name: 'First parent action',
+    });
+
+    nestedTrigger.focus();
+    fireEvent.keyDown(nestedTrigger, { key: 'ArrowUp' });
+
+    expect(document.activeElement).toBe(firstParentItem);
+    expect(nestedTrigger.getAttribute('aria-expanded')).toBe('false');
   });
 });

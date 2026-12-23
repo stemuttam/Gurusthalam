@@ -24,13 +24,16 @@
   "exclude": ["node_modules", "dist", "out-tsc"],
   "references": [
     {
-      "path": "../../libs/question-bank/tsconfig.lib.json"
+      "path": "../../libs/quiz/tsconfig.lib.json"
     },
     {
       "path": "../../libs/shared/validation/tsconfig.lib.json"
     },
     {
       "path": "../../libs/shared/tsconfig.lib.json"
+    },
+    {
+      "path": "../../libs/question-bank/tsconfig.lib.json"
     },
     {
       "path": "../../libs/shared/logger/tsconfig.lib.json"

@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 
 import type {
   QuestionLifecycleRepository,
+  QuestionVersionReferenceLookup,
   QuestionVersionRepository,
 } from '@gurusthalam/question-bank';
 
@@ -11,9 +12,11 @@ import { PrismaService } from '../../prisma.service.js';
 
 import {
   QUESTION_LIFECYCLE_REPOSITORY,
+  QUESTION_VERSION_REFERENCE_LOOKUP,
   QUESTION_VERSION_REPOSITORY,
   QuestionBankPersistenceModule,
   PrismaQuestionLifecycleRepository,
+  PrismaQuestionVersionReferenceLookup,
   PrismaQuestionVersionRepository,
 } from './index.js';
 
@@ -45,7 +48,6 @@ describe('QuestionBankPersistenceModule', () => {
     }
   });
 
-
   it('resolves the Question lifecycle repository using its exported token', async () => {
     const { moduleRef } = await createTestingModule();
 
@@ -60,7 +62,21 @@ describe('QuestionBankPersistenceModule', () => {
     }
   });
 
-  it('resolves the repository as a singleton', async () => {
+  it('resolves the QuestionVersion reference lookup using its exported token', async () => {
+    const { moduleRef } = await createTestingModule();
+
+    try {
+      const repository = moduleRef.get<QuestionVersionReferenceLookup>(
+        QUESTION_VERSION_REFERENCE_LOOKUP,
+      );
+
+      expect(repository).toBeInstanceOf(PrismaQuestionVersionReferenceLookup);
+    } finally {
+      await moduleRef.close();
+    }
+  });
+
+  it('resolves the QuestionVersion repository as a singleton', async () => {
     const { moduleRef } = await createTestingModule();
 
     try {
@@ -70,6 +86,24 @@ describe('QuestionBankPersistenceModule', () => {
 
       const second = moduleRef.get<QuestionVersionRepository>(
         QUESTION_VERSION_REPOSITORY,
+      );
+
+      expect(first).toBe(second);
+    } finally {
+      await moduleRef.close();
+    }
+  });
+
+  it('resolves the QuestionVersion reference lookup as a singleton', async () => {
+    const { moduleRef } = await createTestingModule();
+
+    try {
+      const first = moduleRef.get<QuestionVersionReferenceLookup>(
+        QUESTION_VERSION_REFERENCE_LOOKUP,
+      );
+
+      const second = moduleRef.get<QuestionVersionReferenceLookup>(
+        QUESTION_VERSION_REFERENCE_LOOKUP,
       );
 
       expect(first).toBe(second);
@@ -90,7 +124,15 @@ describe('QuestionBankPersistenceModule', () => {
         QUESTION_VERSION_REPOSITORY,
       );
 
+      const referenceLookup =
+        moduleRef.get<PrismaQuestionVersionReferenceLookup>(
+          QUESTION_VERSION_REFERENCE_LOOKUP,
+        );
+
       expect(repository).toBeInstanceOf(PrismaQuestionVersionRepository);
+      expect(referenceLookup).toBeInstanceOf(
+        PrismaQuestionVersionReferenceLookup,
+      );
     } finally {
       await moduleRef.close();
     }

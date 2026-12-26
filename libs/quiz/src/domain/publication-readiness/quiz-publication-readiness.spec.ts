@@ -9,6 +9,7 @@ import {
 
 function createQuiz(input: {
   readonly status?: string;
+  readonly hasOpenDraftRevision?: boolean;
   readonly sections?: readonly {
     readonly id: string;
     readonly items: readonly {
@@ -23,6 +24,7 @@ function createQuiz(input: {
 }): Quiz {
   return {
     status: input.status ?? QuizStatus.DRAFT,
+    hasOpenDraftRevision: input.hasOpenDraftRevision,
     sections: (input.sections ?? []).map((section) => ({
       id: { value: section.id },
       items: section.items.map((item) => ({
@@ -46,6 +48,13 @@ const item = (
     versionNumber,
   },
 });
+
+const validSections = [
+  {
+    id: 'section-1',
+    items: [item('item-1', 'version-1')],
+  },
+];
 
 describe('evaluateQuizPublicationReadiness', () => {
   it('rejects a Quiz with no sections', () => {
@@ -75,7 +84,7 @@ describe('evaluateQuizPublicationReadiness', () => {
     );
   });
 
-  it('accepts a non-empty draft with unique exact QuestionVersion references', () => {
+  it('accepts a non-empty initial DRAFT with unique exact QuestionVersion references', () => {
     const result = evaluateQuizPublicationReadiness(
       createQuiz({
         sections: [
@@ -95,6 +104,66 @@ describe('evaluateQuizPublicationReadiness', () => {
     expect(result.sectionCount).toBe(1);
     expect(result.itemCount).toBe(2);
     expect(result.uniqueQuestionVersionCount).toBe(2);
+  });
+
+  it('accepts a PUBLISHED Quiz when a subsequent draft revision is open', () => {
+    const result = evaluateQuizPublicationReadiness(
+      createQuiz({
+        status: QuizStatus.PUBLISHED,
+        hasOpenDraftRevision: true,
+        sections: validSections,
+      }),
+    );
+
+    expect(result.ready).toBe(true);
+    expect(result.issues).toHaveLength(0);
+    expect(result.sectionCount).toBe(1);
+    expect(result.itemCount).toBe(1);
+    expect(result.uniqueQuestionVersionCount).toBe(1);
+  });
+
+  it('rejects a PUBLISHED Quiz when no subsequent draft revision is open', () => {
+    const result = evaluateQuizPublicationReadiness(
+      createQuiz({
+        status: QuizStatus.PUBLISHED,
+        hasOpenDraftRevision: false,
+        sections: validSections,
+      }),
+    );
+
+    expect(result.ready).toBe(false);
+    expect(result.issues.map((issue) => issue.code)).toContain(
+      QuizPublicationReadinessIssueCode.QUIZ_NOT_DRAFT,
+    );
+  });
+
+  it('rejects a PUBLISHED Quiz when revision state is not explicitly open', () => {
+    const result = evaluateQuizPublicationReadiness(
+      createQuiz({
+        status: QuizStatus.PUBLISHED,
+        sections: validSections,
+      }),
+    );
+
+    expect(result.ready).toBe(false);
+    expect(result.issues.map((issue) => issue.code)).toContain(
+      QuizPublicationReadinessIssueCode.QUIZ_NOT_DRAFT,
+    );
+  });
+
+  it('rejects an ARCHIVED Quiz even if its revision flag is true', () => {
+    const result = evaluateQuizPublicationReadiness(
+      createQuiz({
+        status: QuizStatus.ARCHIVED,
+        hasOpenDraftRevision: true,
+        sections: validSections,
+      }),
+    );
+
+    expect(result.ready).toBe(false);
+    expect(result.issues.map((issue) => issue.code)).toContain(
+      QuizPublicationReadinessIssueCode.QUIZ_NOT_DRAFT,
+    );
   });
 
   it('rejects duplicate exact QuestionVersion identities across sections', () => {
@@ -124,16 +193,12 @@ describe('evaluateQuizPublicationReadiness', () => {
     );
   });
 
-  it('rejects a non-DRAFT Quiz', () => {
+  it('rejects a non-DRAFT Quiz without an open subsequent revision', () => {
     const result = evaluateQuizPublicationReadiness(
       createQuiz({
         status: QuizStatus.PUBLISHED,
-        sections: [
-          {
-            id: 'section-1',
-            items: [item('item-1', 'version-1')],
-          },
-        ],
+        hasOpenDraftRevision: false,
+        sections: validSections,
       }),
     );
 
@@ -145,12 +210,7 @@ describe('evaluateQuizPublicationReadiness', () => {
 
   it('does not mutate the Quiz composition', () => {
     const quiz = createQuiz({
-      sections: [
-        {
-          id: 'section-1',
-          items: [item('item-1', 'version-1')],
-        },
-      ],
+      sections: validSections,
     });
 
     const before = JSON.stringify(quiz);

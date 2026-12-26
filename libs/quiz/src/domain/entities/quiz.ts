@@ -1,6 +1,8 @@
 import { QuizId } from '../identifiers/quiz-id.js';
 import { QuizSectionId } from '../identifiers/quiz-section-id.js';
 import { QuizItemId } from '../identifiers/quiz-item-id.js';
+import { QuizVersionId } from '../identifiers/quiz-version-id.js';
+import { QuizVersionNumber } from '../identifiers/quiz-version-number.js';
 import { QuizStatus } from '../enums/quiz-status.js';
 import {
   createQuizMetadata,
@@ -9,6 +11,10 @@ import {
 import { QuizSection } from '../composition/quiz-section.js';
 import { QuizItem } from '../composition/quiz-item.js';
 import { canTransitionQuizLifecycle } from '../lifecycle/quiz-lifecycle.policy.js';
+import { evaluateQuizPublicationReadiness } from '../publication-readiness/quiz-publication-readiness.js';
+import { QuizSnapshot } from '../snapshots/quiz-snapshot.js';
+import { QuizVersion } from '../versions/quiz-version.js';
+import { QuizVersionReference } from '../version-references/quiz-version-reference.js';
 
 export type QuizAggregateErrorCode =
   | 'QUIZ_NOT_DRAFT'
@@ -17,7 +23,11 @@ export type QuizAggregateErrorCode =
   | 'ITEM_NOT_FOUND'
   | 'DUPLICATE_SECTION_ID'
   | 'DUPLICATE_SECTION_POSITION'
-  | 'DUPLICATE_ITEM_ID';
+  | 'DUPLICATE_ITEM_ID'
+  | 'QUIZ_REVISION_ALREADY_OPEN'
+  | 'QUIZ_REVISION_NOT_OPEN'
+  | 'QUIZ_NOT_PUBLISHABLE'
+  | 'QUIZ_SNAPSHOT_MISMATCH';
 
 export class QuizAggregateError extends Error {
   readonly code: QuizAggregateErrorCode;
@@ -34,30 +44,37 @@ export interface QuizCreateInput {
   readonly clock?: () => Date;
 }
 
-type QuizStateSnapshot = Readonly<{
+export type QuizStateSnapshot = Readonly<{
   id: string;
   status: QuizStatus;
   metadata: QuizMetadata;
   createdAt: Date;
   updatedAt: Date;
   sections: readonly ReturnType<QuizSection['toPrimitives']>[];
+  hasOpenDraftRevision: boolean;
+  publishedVersions: readonly ReturnType<QuizVersion['toPrimitives']>[];
 }>;
 
 /**
  * Quiz aggregate root.
  *
- * Quiz owns the identity, lifecycle state, metadata and composition
- * of one logical Quiz.
+ * Quiz owns:
+ * - stable Quiz identity;
+ * - lifecycle status;
+ * - editable draft revision state;
+ * - Quiz metadata and composition;
+ * - sequential QuizVersion numbering;
+ * - immutable published QuizVersion history.
  *
- * Sections and items remain immutable value objects. Mutations replace
- * the aggregate's immutable composition snapshot only after all
- * validation and candidate construction have succeeded.
+ * Question Bank retrieval is deliberately outside this aggregate.
+ * Publication receives a fully constructed learner-safe QuizSnapshot
+ * from the application boundary and validates that it exactly matches
+ * the current aggregate revision.
  *
  * This aggregate deliberately excludes:
  * - persistence and repository concerns;
  * - tenant authorization and access control;
- * - Question Bank retrieval;
- * - publication readiness and QuizVersion creation;
+ * - Question Bank retrieval and I/O;
  * - Attempt admission and execution;
  * - domain-event persistence or dispatch.
  */
@@ -70,6 +87,9 @@ export class Quiz {
   #sections: readonly QuizSection[];
   #createdAt: Date;
   #updatedAt: Date;
+
+  #hasOpenDraftRevision: boolean;
+  #publishedVersions: readonly QuizVersion[];
 
   private constructor(
     id: QuizId,
@@ -84,17 +104,17 @@ export class Quiz {
     this.#createdAt = cloneDate(createdAt);
     this.#updatedAt = cloneDate(createdAt);
     this.#clock = clock;
+
+    this.#hasOpenDraftRevision = true;
+    this.#publishedVersions = Object.freeze([]);
   }
 
   /**
    * Creates a new Quiz aggregate in DRAFT state.
    *
    * A new Quiz always receives a newly generated identity.
-   * Existing identities and historical state belong to the separate
-   * rehydration boundary introduced in a later work package.
-   *
-   * The optional clock is an injectable time source for deterministic
-   * testing. It is not retained as externally mutable aggregate state.
+   * Historical identities and state are handled by a separate
+   * rehydration boundary.
    */
   static create(input: unknown): Quiz {
     if (!isPlainRecord(input)) {
@@ -149,6 +169,26 @@ export class Quiz {
     return this.#sections;
   }
 
+  get hasOpenDraftRevision(): boolean {
+    return this.#hasOpenDraftRevision;
+  }
+
+  /**
+   * Returns immutable published versions in ascending version order.
+   *
+   * The collection itself is frozen and each QuizVersion is immutable.
+   */
+  get publishedVersions(): readonly QuizVersion[] {
+    return this.#publishedVersions;
+  }
+
+  /**
+   * Returns the most recently published version, if one exists.
+   */
+  get currentPublishedVersion(): QuizVersion | null {
+    return this.#publishedVersions.at(-1) ?? null;
+  }
+
   /**
    * Returns a detached Date instance so callers cannot mutate
    * aggregate-owned timestamps.
@@ -162,13 +202,140 @@ export class Quiz {
   }
 
   /**
-   * Replaces core metadata while the Quiz remains a draft.
+   * Opens a new editable revision of an already-published Quiz.
+   *
+   * The Quiz lifecycle remains PUBLISHED. Its current immutable
+   * published version remains available while the new revision
+   * is being edited.
+   *
+   * The initial DRAFT revision is already open and cannot be
+   * reopened through this method.
+   */
+  beginRevision(): void {
+    if (this.#status !== QuizStatus.PUBLISHED) {
+      throw new QuizAggregateError(
+        'INVALID_LIFECYCLE_TRANSITION',
+        'A new draft revision can only be opened for a PUBLISHED Quiz.',
+      );
+    }
+
+    if (this.#hasOpenDraftRevision) {
+      throw new QuizAggregateError(
+        'QUIZ_REVISION_ALREADY_OPEN',
+        'The Quiz already has an open draft revision.',
+      );
+    }
+
+    const updatedAt = this.nextTimestamp();
+
+    this.#hasOpenDraftRevision = true;
+    this.#updatedAt = updatedAt;
+  }
+
+  /**
+   * Publishes the current editable revision as a new immutable
+   * QuizVersion.
+   *
+   * The operation is atomic with respect to in-memory aggregate state:
+   * all readiness checks, snapshot matching, timestamp calculation,
+   * identity generation, and QuizVersion construction complete before
+   * any aggregate field is changed.
+   *
+   * A failed operation therefore:
+   * - does not change lifecycle status;
+   * - does not close the draft revision;
+   * - does not append a QuizVersion;
+   * - does not consume a version number;
+   * - does not advance updatedAt.
+   *
+   * Persistence and outbox atomicity belong to the application/
+   * infrastructure transaction boundary.
+   */
+  publish(snapshot: QuizSnapshot): QuizVersion {
+    this.assertRevisionOpen();
+
+    const readiness = evaluateQuizPublicationReadiness(this);
+
+    if (!readiness.ready) {
+      throw new QuizAggregateError(
+        'QUIZ_NOT_PUBLISHABLE',
+        `Quiz publication readiness failed: ${readiness.issues
+          .map((issue) => issue.message)
+          .join(' ')}`,
+      );
+    }
+
+    if (!(snapshot instanceof QuizSnapshot)) {
+      throw new TypeError(
+        'Quiz publication requires a validated QuizSnapshot instance.',
+      );
+    }
+
+    this.assertSnapshotMatchesCurrentRevision(snapshot);
+
+    const nextVersionNumber =
+      this.#publishedVersions.length === 0
+        ? QuizVersionNumber.initial()
+        : this.getLastPublishedVersion().reference.versionNumber.next();
+
+    const updatedAt = this.nextTimestamp();
+    const publishedAt = updatedAt.toISOString();
+
+    /*
+     * Defense in depth:
+     * QuizVersion.create also enforces this invariant. Checking it
+     * here ensures the publication candidate is rejected before
+     * generating its identity.
+     */
+    for (const section of snapshot.sections) {
+      for (const item of section.items) {
+        if (
+          Date.parse(item.questionReference.createdAt) > updatedAt.getTime()
+        ) {
+          throw new TypeError(
+            'Quiz publication cannot precede embedded QuestionVersion creation.',
+          );
+        }
+      }
+    }
+
+    const reference = QuizVersionReference.create({
+      id: QuizVersionId.generate(),
+      quizId: this.#id,
+      versionNumber: nextVersionNumber,
+    });
+
+    const candidateVersion = QuizVersion.create({
+      reference,
+      snapshot,
+      publishedAt,
+    });
+
+    /*
+     * Candidate history is fully constructed before aggregate mutation.
+     * The frozen candidate collection is the single history replacement.
+     */
+    const candidateHistory = Object.freeze([
+      ...this.#publishedVersions,
+      candidateVersion,
+    ]);
+
+    this.#publishedVersions = candidateHistory;
+    this.#status = QuizStatus.PUBLISHED;
+    this.#hasOpenDraftRevision = false;
+    this.#updatedAt = updatedAt;
+
+    return candidateVersion;
+  }
+
+  /**
+   * Replaces core metadata while an editable revision is open.
    *
    * Returns false when the supplied metadata is equivalent to the
    * current metadata. A no-op does not advance updatedAt.
    */
   updateMetadata(input: unknown): boolean {
-    this.assertDraft();
+    this.assertRevisionEditable();
 
     const candidate = createQuizMetadata(input);
 
@@ -185,14 +352,14 @@ export class Quiz {
   }
 
   /**
-   * Adds an immutable section to the Quiz composition.
+   * Adds an immutable section to the current editable revision.
    *
    * Section identity and position must both be unique across the
    * aggregate's section collection. Item identities must also remain
    * unique across all sections.
    */
   addSection(section: QuizSection): void {
-    this.assertDraft();
+    this.assertRevisionEditable();
     this.assertSectionInstance(section);
 
     if (this.#sections.some((existing) => existing.id.equals(section.id))) {
@@ -225,12 +392,11 @@ export class Quiz {
   /**
    * Replaces an existing section while preserving its identity.
    *
-   * The supplied section is already an immutable validated value object.
    * Its position must not collide with another section, and its item
    * identities must not collide with items in other sections.
    */
   updateSection(section: QuizSection): void {
-    this.assertDraft();
+    this.assertRevisionEditable();
     this.assertSectionInstance(section);
 
     const index = this.#sections.findIndex((existing) =>
@@ -288,12 +454,9 @@ export class Quiz {
 
   /**
    * Removes a section and all of its composition items.
-   *
-   * Historical published-version preservation is handled by the
-   * immutable QuizVersion boundary, not by this draft mutation method.
    */
   removeSection(sectionId: QuizSectionId): QuizSection {
-    this.assertDraft();
+    this.assertRevisionEditable();
     this.assertSectionId(sectionId);
 
     const index = this.#sections.findIndex((section) =>
@@ -332,7 +495,7 @@ export class Quiz {
    * Item position uniqueness is enforced by QuizSection.
    */
   addItem(sectionId: QuizSectionId, item: QuizItem): void {
-    this.assertDraft();
+    this.assertRevisionEditable();
     this.assertSectionId(sectionId);
     this.assertItemInstance(item);
 
@@ -360,11 +523,10 @@ export class Quiz {
    * Replaces an existing item within its current section.
    *
    * Item identity cannot be changed by this operation. Moving an item
-   * between sections is intentionally not implicit; a future explicit
-   * move operation can preserve identity while validating both sides.
+   * between sections is intentionally not implicit.
    */
   updateItem(sectionId: QuizSectionId, item: QuizItem): void {
-    this.assertDraft();
+    this.assertRevisionEditable();
     this.assertSectionId(sectionId);
     this.assertItemInstance(item);
 
@@ -408,7 +570,7 @@ export class Quiz {
    * Removes an item from its owning section.
    */
   removeItem(sectionId: QuizSectionId, itemId: QuizItemId): QuizItem {
-    this.assertDraft();
+    this.assertRevisionEditable();
     this.assertSectionId(sectionId);
     this.assertItemId(itemId);
 
@@ -444,12 +606,29 @@ export class Quiz {
   /**
    * Archives a published Quiz using the canonical lifecycle policy.
    *
-   * Publication itself is intentionally not exposed here. The DRAFT
-   * to PUBLISHED transition must be integrated with publication
-   * readiness in Phase 5.15-D-F.
+   * Archival closes any open draft revision but preserves all immutable
+   * published QuizVersions. An archived Quiz is terminal.
    */
   archive(): void {
-    this.transitionLifecycle(QuizStatus.ARCHIVED);
+    if (this.#status !== QuizStatus.PUBLISHED) {
+      throw new QuizAggregateError(
+        'INVALID_LIFECYCLE_TRANSITION',
+        'Only a PUBLISHED Quiz can be archived.',
+      );
+    }
+
+    if (!canTransitionQuizLifecycle(this.#status, QuizStatus.ARCHIVED)) {
+      throw new QuizAggregateError(
+        'INVALID_LIFECYCLE_TRANSITION',
+        `Quiz lifecycle transition from ${this.#status} to ${QuizStatus.ARCHIVED} is not allowed.`,
+      );
+    }
+
+    const updatedAt = this.nextTimestamp();
+
+    this.#status = QuizStatus.ARCHIVED;
+    this.#hasOpenDraftRevision = false;
+    this.#updatedAt = updatedAt;
   }
 
   /**
@@ -462,6 +641,10 @@ export class Quiz {
       this.#sections.map((section) => section.toPrimitives()),
     );
 
+    const publishedVersions = Object.freeze(
+      this.#publishedVersions.map((version) => version.toPrimitives()),
+    );
+
     return Object.freeze({
       id: this.#id.value,
       status: this.#status,
@@ -469,28 +652,142 @@ export class Quiz {
       createdAt: cloneDate(this.#createdAt),
       updatedAt: cloneDate(this.#updatedAt),
       sections,
+      hasOpenDraftRevision: this.#hasOpenDraftRevision,
+      publishedVersions,
     });
   }
 
-  private transitionLifecycle(nextStatus: QuizStatus): void {
-    if (!canTransitionQuizLifecycle(this.#status, nextStatus)) {
+  /**
+   * Verifies that the supplied learner-safe snapshot represents
+   * precisely the aggregate's current editable composition.
+   *
+   * Matching is identity- and provenance-sensitive. It does not permit
+   * implicit substitution of a newer QuestionVersion.
+   */
+  private assertSnapshotMatchesCurrentRevision(snapshot: QuizSnapshot): void {
+    if (snapshot.quizId !== this.#id.value) {
       throw new QuizAggregateError(
-        'INVALID_LIFECYCLE_TRANSITION',
-        `Quiz lifecycle transition from ${this.#status} to ${nextStatus} is not allowed.`,
+        'QUIZ_SNAPSHOT_MISMATCH',
+        'QuizSnapshot quizId does not match the owning Quiz.',
       );
     }
 
-    const updatedAt = this.nextTimestamp();
+    if (!metadataEquals(this.#metadata, snapshot.metadata)) {
+      throw new QuizAggregateError(
+        'QUIZ_SNAPSHOT_MISMATCH',
+        'QuizSnapshot metadata does not match the current Quiz revision.',
+      );
+    }
 
-    this.#status = nextStatus;
-    this.#updatedAt = updatedAt;
+    if (snapshot.sections.length !== this.#sections.length) {
+      throw new QuizAggregateError(
+        'QUIZ_SNAPSHOT_MISMATCH',
+        'QuizSnapshot section count does not match the current Quiz revision.',
+      );
+    }
+
+    for (
+      let sectionIndex = 0;
+      sectionIndex < this.#sections.length;
+      sectionIndex += 1
+    ) {
+      const section = this.#sections[sectionIndex];
+      const snapshotSection = snapshot.sections[sectionIndex];
+
+      if (section === undefined || snapshotSection === undefined) {
+        throw new QuizAggregateError(
+          'QUIZ_SNAPSHOT_MISMATCH',
+          'QuizSnapshot section ordering does not match the current Quiz revision.',
+        );
+      }
+
+      if (
+        section.id.value !== snapshotSection.id ||
+        section.title !== snapshotSection.title ||
+        section.description !== snapshotSection.description ||
+        section.position.value !== snapshotSection.position
+      ) {
+        throw new QuizAggregateError(
+          'QUIZ_SNAPSHOT_MISMATCH',
+          `QuizSnapshot section ${sectionIndex + 1} does not match the current Quiz revision.`,
+        );
+      }
+
+      if (section.items.length !== snapshotSection.items.length) {
+        throw new QuizAggregateError(
+          'QUIZ_SNAPSHOT_MISMATCH',
+          `QuizSnapshot item count does not match section ${section.id.value}.`,
+        );
+      }
+
+      for (
+        let itemIndex = 0;
+        itemIndex < section.items.length;
+        itemIndex += 1
+      ) {
+        const item = section.items[itemIndex];
+        const snapshotItem = snapshotSection.items[itemIndex];
+
+        if (item === undefined || snapshotItem === undefined) {
+          throw new QuizAggregateError(
+            'QUIZ_SNAPSHOT_MISMATCH',
+            `QuizSnapshot item ordering does not match section ${section.id.value}.`,
+          );
+        }
+
+        const reference = item.questionReference;
+        const snapshotReference = snapshotItem.questionReference;
+
+        if (
+          item.id.value !== snapshotItem.id ||
+          item.position.value !== snapshotItem.position ||
+          reference.id !== snapshotReference.id ||
+          reference.questionId !== snapshotReference.questionId ||
+          reference.versionNumber !== snapshotReference.versionNumber
+        ) {
+          throw new QuizAggregateError(
+            'QUIZ_SNAPSHOT_MISMATCH',
+            `QuizSnapshot item ${item.id.value} does not match the exact QuestionVersion reference in the current Quiz revision.`,
+          );
+        }
+      }
+    }
   }
 
-  private assertDraft(): void {
-    if (this.#status !== QuizStatus.DRAFT) {
+  private getLastPublishedVersion(): QuizVersion {
+    const version = this.#publishedVersions.at(-1);
+
+    if (version === undefined) {
+      throw new Error(
+        'Quiz published-version history is inconsistent with its version count.',
+      );
+    }
+
+    return version;
+  }
+
+  private assertRevisionEditable(): void {
+    if (
+      (this.#status !== QuizStatus.DRAFT &&
+        this.#status !== QuizStatus.PUBLISHED) ||
+      !this.#hasOpenDraftRevision
+    ) {
       throw new QuizAggregateError(
         'QUIZ_NOT_DRAFT',
-        'Quiz composition and metadata can only be mutated while the Quiz is in DRAFT state.',
+        'Quiz composition and metadata can only be mutated while an editable draft revision is open.',
+      );
+    }
+  }
+
+  private assertRevisionOpen(): void {
+    if (
+      (this.#status !== QuizStatus.DRAFT &&
+        this.#status !== QuizStatus.PUBLISHED) ||
+      !this.#hasOpenDraftRevision
+    ) {
+      throw new QuizAggregateError(
+        'QUIZ_REVISION_NOT_OPEN',
+        'Quiz publication requires an open editable draft revision.',
       );
     }
   }
@@ -587,8 +884,8 @@ export class Quiz {
   /**
    * Computes a strictly increasing timestamp without mutating state.
    *
-   * Clock failures or invalid clock values therefore occur before the
-   * aggregate's state is changed.
+   * Clock failures or invalid clock values therefore occur before
+   * aggregate state is changed.
    */
   private nextTimestamp(): Date {
     const clockValue = readValidClockValue(this.#clock);

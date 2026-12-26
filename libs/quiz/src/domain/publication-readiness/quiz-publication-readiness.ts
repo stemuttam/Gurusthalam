@@ -30,6 +30,13 @@ export interface QuizPublicationReadinessResult {
 /**
  * Pure local Quiz publication-readiness policy.
  *
+ * A Quiz can be published when:
+ * - it is a new DRAFT with its initial editable revision open; or
+ * - it is PUBLISHED and a subsequent editable revision is open.
+ *
+ * A PUBLISHED Quiz without an open draft revision cannot be published
+ * again. It must first pass through beginRevision().
+ *
  * This policy deliberately performs no I/O and does not verify that
  * referenced Question Bank versions exist. That check belongs to the
  * Quiz application boundary through the safe QuestionVersion verifier.
@@ -47,11 +54,22 @@ export function evaluateQuizPublicationReadiness(
   const issues: QuizPublicationReadinessIssue[] = [];
   const sections = quiz.sections;
 
-  if (quiz.status !== QuizStatus.DRAFT) {
+  const hasOpenDraftRevision = (
+    quiz as Quiz & { readonly hasOpenDraftRevision?: boolean }
+  ).hasOpenDraftRevision;
+
+  const isEditableDraft =
+    quiz.status === QuizStatus.DRAFT && hasOpenDraftRevision !== false;
+
+  const isPublishedRevision =
+    quiz.status === QuizStatus.PUBLISHED && hasOpenDraftRevision === true;
+
+  if (!isEditableDraft && !isPublishedRevision) {
     issues.push(
       Object.freeze({
         code: QuizPublicationReadinessIssueCode.QUIZ_NOT_DRAFT,
-        message: 'Only a DRAFT Quiz can be evaluated for initial publication.',
+        message:
+          'Quiz publication requires an editable draft revision. A new revision must be opened before republishing.',
       }),
     );
   }
@@ -66,6 +84,7 @@ export function evaluateQuizPublicationReadiness(
   }
 
   let itemCount = 0;
+
   const seenQuestionVersionIds = new Set<string>();
 
   for (const section of sections) {
@@ -73,30 +92,29 @@ export function evaluateQuizPublicationReadiness(
       issues.push(
         Object.freeze({
           code: QuizPublicationReadinessIssueCode.EMPTY_SECTION,
-          message: 'Every Quiz section must contain at least one item.',
+          message: `Section ${section.id.value} must contain at least one item.`,
           sectionId: section.id.value,
         }),
       );
     }
 
-    itemCount += section.items.length;
-
     for (const item of section.items) {
-      const reference = item.questionReference;
+      itemCount += 1;
 
-      if (seenQuestionVersionIds.has(reference.id)) {
+      const questionVersionId = item.questionReference.id;
+
+      if (seenQuestionVersionIds.has(questionVersionId)) {
         issues.push(
           Object.freeze({
             code: QuizPublicationReadinessIssueCode.DUPLICATE_QUESTION_VERSION,
-            message:
-              'The same exact QuestionVersion cannot appear more than once in a Quiz.',
+            message: `QuestionVersion ${questionVersionId} may only appear once in a published QuizVersion.`,
             sectionId: section.id.value,
             itemId: item.id.value,
-            questionVersionId: reference.id,
+            questionVersionId,
           }),
         );
       } else {
-        seenQuestionVersionIds.add(reference.id);
+        seenQuestionVersionIds.add(questionVersionId);
       }
     }
   }

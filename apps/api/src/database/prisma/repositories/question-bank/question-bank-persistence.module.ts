@@ -3,8 +3,9 @@ import { Module } from '@nestjs/common';
 import type {
   QuestionAssignmentRepository,
   QuestionLifecycleRepository,
-  QuestionVersionRepository,
+  QuestionVersionLearnerContentLookup,
   QuestionVersionReferenceLookup,
+  QuestionVersionRepository,
 } from '@gurusthalam/question-bank';
 
 import { DatabaseModule } from '../../../database.module.js';
@@ -13,14 +14,16 @@ import { PrismaService } from '../../prisma.service.js';
 import {
   QUESTION_ASSIGNMENT_REPOSITORY,
   QUESTION_LIFECYCLE_REPOSITORY,
-  QUESTION_VERSION_REPOSITORY,
+  QUESTION_VERSION_LEARNER_CONTENT_LOOKUP,
   QUESTION_VERSION_REFERENCE_LOOKUP,
+  QUESTION_VERSION_REPOSITORY,
 } from './question-bank-repository.tokens.js';
 
 import { PrismaQuestionAssignmentRepository } from './prisma-question-assignment.repository.js';
 import { PrismaQuestionLifecycleRepository } from './prisma-question-lifecycle.repository.js';
-import { PrismaQuestionVersionRepository } from './prisma-question-version.repository.js';
+import { PrismaQuestionVersionLearnerContentLookup } from './prisma-question-version-learner-content-lookup.js';
 import { PrismaQuestionVersionReferenceLookup } from './prisma-question-version-reference-lookup.js';
+import { PrismaQuestionVersionRepository } from './prisma-question-version.repository.js';
 
 @Module({
   imports: [DatabaseModule],
@@ -49,12 +52,21 @@ import { PrismaQuestionVersionReferenceLookup } from './prisma-question-version-
       useFactory: (prisma: PrismaService): QuestionVersionReferenceLookup =>
         new PrismaQuestionVersionReferenceLookup(prisma),
     },
+    {
+      provide: QUESTION_VERSION_LEARNER_CONTENT_LOOKUP,
+      inject: [PrismaService],
+      useFactory: (
+        prisma: PrismaService,
+      ): QuestionVersionLearnerContentLookup =>
+        new PrismaQuestionVersionLearnerContentLookup(prisma),
+    },
   ],
   exports: [
     QUESTION_VERSION_REPOSITORY,
     QUESTION_LIFECYCLE_REPOSITORY,
     QUESTION_ASSIGNMENT_REPOSITORY,
     QUESTION_VERSION_REFERENCE_LOOKUP,
+    QUESTION_VERSION_LEARNER_CONTENT_LOOKUP,
   ],
 })
 export class QuestionBankPersistenceModule {}

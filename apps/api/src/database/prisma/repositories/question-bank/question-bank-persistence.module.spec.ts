@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 
 import type {
   QuestionLifecycleRepository,
+  QuestionVersionLearnerContentLookup,
   QuestionVersionReferenceLookup,
   QuestionVersionRepository,
 } from '@gurusthalam/question-bank';
@@ -12,12 +13,14 @@ import { PrismaService } from '../../prisma.service.js';
 
 import {
   QUESTION_LIFECYCLE_REPOSITORY,
+  QUESTION_VERSION_LEARNER_CONTENT_LOOKUP,
   QUESTION_VERSION_REFERENCE_LOOKUP,
   QUESTION_VERSION_REPOSITORY,
-  QuestionBankPersistenceModule,
   PrismaQuestionLifecycleRepository,
+  PrismaQuestionVersionLearnerContentLookup,
   PrismaQuestionVersionReferenceLookup,
   PrismaQuestionVersionRepository,
+  QuestionBankPersistenceModule,
 } from './index.js';
 
 describe('QuestionBankPersistenceModule', () => {
@@ -76,6 +79,20 @@ describe('QuestionBankPersistenceModule', () => {
     }
   });
 
+  it('resolves the learner-safe QuestionVersion lookup using its exported token', async () => {
+    const { moduleRef } = await createTestingModule();
+
+    try {
+      const lookup = moduleRef.get<QuestionVersionLearnerContentLookup>(
+        QUESTION_VERSION_LEARNER_CONTENT_LOOKUP,
+      );
+
+      expect(lookup).toBeInstanceOf(PrismaQuestionVersionLearnerContentLookup);
+    } finally {
+      await moduleRef.close();
+    }
+  });
+
   it('resolves the QuestionVersion repository as a singleton', async () => {
     const { moduleRef } = await createTestingModule();
 
@@ -112,6 +129,24 @@ describe('QuestionBankPersistenceModule', () => {
     }
   });
 
+  it('resolves the learner-safe QuestionVersion lookup as a singleton', async () => {
+    const { moduleRef } = await createTestingModule();
+
+    try {
+      const first = moduleRef.get<QuestionVersionLearnerContentLookup>(
+        QUESTION_VERSION_LEARNER_CONTENT_LOOKUP,
+      );
+
+      const second = moduleRef.get<QuestionVersionLearnerContentLookup>(
+        QUESTION_VERSION_LEARNER_CONTENT_LOOKUP,
+      );
+
+      expect(first).toBe(second);
+    } finally {
+      await moduleRef.close();
+    }
+  });
+
   it('uses the PrismaService provider registered by DatabaseModule', async () => {
     const { moduleRef, prisma } = await createTestingModule();
 
@@ -120,18 +155,25 @@ describe('QuestionBankPersistenceModule', () => {
 
       expect(injectedPrisma).toBe(prisma);
 
-      const repository = moduleRef.get<PrismaQuestionVersionRepository>(
+      const repository = moduleRef.get<QuestionVersionRepository>(
         QUESTION_VERSION_REPOSITORY,
       );
 
-      const referenceLookup =
-        moduleRef.get<PrismaQuestionVersionReferenceLookup>(
-          QUESTION_VERSION_REFERENCE_LOOKUP,
+      const referenceLookup = moduleRef.get<QuestionVersionReferenceLookup>(
+        QUESTION_VERSION_REFERENCE_LOOKUP,
+      );
+
+      const learnerContentLookup =
+        moduleRef.get<QuestionVersionLearnerContentLookup>(
+          QUESTION_VERSION_LEARNER_CONTENT_LOOKUP,
         );
 
       expect(repository).toBeInstanceOf(PrismaQuestionVersionRepository);
       expect(referenceLookup).toBeInstanceOf(
         PrismaQuestionVersionReferenceLookup,
+      );
+      expect(learnerContentLookup).toBeInstanceOf(
+        PrismaQuestionVersionLearnerContentLookup,
       );
     } finally {
       await moduleRef.close();

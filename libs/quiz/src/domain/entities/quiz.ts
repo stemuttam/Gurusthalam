@@ -10,11 +10,13 @@ import {
 } from '../metadata/quiz-metadata.js';
 import { QuizSection } from '../composition/quiz-section.js';
 import { QuizItem } from '../composition/quiz-item.js';
+import { QuestionVersionReference } from '../question-references/question-version-reference.js';
 import { canTransitionQuizLifecycle } from '../lifecycle/quiz-lifecycle.policy.js';
 import { evaluateQuizPublicationReadiness } from '../publication-readiness/quiz-publication-readiness.js';
 import { QuizSnapshot } from '../snapshots/quiz-snapshot.js';
 import { QuizVersion } from '../versions/quiz-version.js';
 import { QuizVersionReference } from '../version-references/quiz-version-reference.js';
+import { QuizCompositionPosition } from '../composition/quiz-composition.position.js';
 
 export type QuizAggregateErrorCode =
   | 'QUIZ_NOT_DRAFT'
@@ -41,6 +43,12 @@ export class QuizAggregateError extends Error {
 
 export interface QuizCreateInput {
   readonly metadata: unknown;
+  readonly clock?: () => Date;
+}
+
+/** Options for rehydrating an existing Quiz without generating new state. */
+export interface QuizRehydrationOptions {
+  /** Clock used only by mutations performed after rehydration. */
   readonly clock?: () => Date;
 }
 
@@ -107,6 +115,244 @@ export class Quiz {
 
     this.#hasOpenDraftRevision = true;
     this.#publishedVersions = Object.freeze([]);
+  }
+
+  /**
+   * Reconstructs an existing aggregate from its complete primitive snapshot.
+   * No identity, timestamp, version number, or clock value is generated/read
+   * during this operation. All nested historical versions use their own
+   * strict rehydration boundary.
+   */
+  static fromPrimitives(
+    value: unknown,
+    options: QuizRehydrationOptions = {},
+  ): Quiz {
+    const record = requireExactRecord(
+      value,
+      [
+        'id',
+        'status',
+        'metadata',
+        'createdAt',
+        'updatedAt',
+        'sections',
+        'hasOpenDraftRevision',
+        'publishedVersions',
+      ],
+      'Quiz primitives',
+    );
+    const optionRecord = requireExactRecord(
+      options,
+      options.clock === undefined ? [] : ['clock'],
+      'Quiz rehydration options',
+    );
+    if (
+      optionRecord.clock !== undefined &&
+      typeof optionRecord.clock !== 'function'
+    ) {
+      throw new TypeError('Quiz rehydration clock must be a function.');
+    }
+
+    const id = QuizId.from(requireString(record.id, 'Quiz primitives id'));
+    const status = record.status;
+    if (!Object.values(QuizStatus).includes(status as QuizStatus)) {
+      throw new TypeError('Quiz primitives status is invalid.');
+    }
+    const metadata = createQuizMetadata(record.metadata);
+    const createdAt = requireDate(
+      record.createdAt,
+      'Quiz primitives createdAt',
+    );
+    const updatedAt = requireDate(
+      record.updatedAt,
+      'Quiz primitives updatedAt',
+    );
+    if (createdAt.getTime() > updatedAt.getTime()) {
+      throw new TypeError('Quiz createdAt must not be later than updatedAt.');
+    }
+    if (typeof record.hasOpenDraftRevision !== 'boolean') {
+      throw new TypeError('Quiz hasOpenDraftRevision must be a boolean.');
+    }
+    if (!Array.isArray(record.sections)) {
+      throw new TypeError('Quiz sections must be an array.');
+    }
+    if (!Array.isArray(record.publishedVersions)) {
+      throw new TypeError('Quiz publishedVersions must be an array.');
+    }
+
+    const sections: QuizSection[] = [];
+    const sectionIds = new Set<string>();
+    const sectionPositions = new Set<number>();
+    const itemIds = new Set<string>();
+    for (const [sectionIndex, sectionValue] of record.sections.entries()) {
+      const section = requireExactRecord(
+        sectionValue,
+        ['id', 'title', 'description', 'position', 'items'],
+        `Quiz sections[${sectionIndex}]`,
+      );
+      const sectionId = QuizSectionId.from(
+        requireString(section.id, 'section id'),
+      );
+      const position = QuizCompositionPosition.from(
+        requireNumber(section.position, 'section position'),
+      );
+      if (
+        sectionIds.has(sectionId.value) ||
+        sectionPositions.has(position.value)
+      ) {
+        throw new TypeError(
+          'Quiz section identities and positions must be unique.',
+        );
+      }
+      if (!Array.isArray(section.items)) {
+        throw new TypeError(
+          `Quiz sections[${sectionIndex}].items must be an array.`,
+        );
+      }
+      const items: QuizItem[] = [];
+      for (const [itemIndex, itemValue] of section.items.entries()) {
+        const item = requireExactRecord(
+          itemValue,
+          ['id', 'questionReference', 'position'],
+          `Quiz sections[${sectionIndex}].items[${itemIndex}]`,
+        );
+        const itemId = QuizItemId.from(requireString(item.id, 'item id'));
+        if (itemIds.has(itemId.value)) {
+          throw new TypeError(
+            'Quiz item identities must be unique across the aggregate.',
+          );
+        }
+        const reference = requireExactRecord(
+          item.questionReference,
+          ['id', 'questionId', 'versionNumber'],
+          'QuestionVersion reference primitives',
+        );
+        const questionReference = awaitlessQuestionReference(reference);
+        const itemPosition = QuizCompositionPosition.from(
+          requireNumber(item.position, 'item position'),
+        );
+        itemIds.add(itemId.value);
+        items.push(
+          QuizItem.create({
+            id: itemId,
+            questionReference,
+            position: itemPosition,
+          }),
+        );
+      }
+      const builtSection = QuizSection.create({
+        id: sectionId,
+        title: requireString(section.title, 'section title'),
+        description:
+          section.description === null
+            ? null
+            : requireString(section.description, 'section description'),
+        position,
+        items,
+      });
+      // Factories sort; reject non-canonical serialized order rather than repair it.
+      if (builtSection.items.some((item, index) => item !== items[index])) {
+        throw new TypeError(
+          'Quiz section items must already be in ascending position order.',
+        );
+      }
+      sectionIds.add(sectionId.value);
+      sectionPositions.add(position.value);
+      sections.push(builtSection);
+    }
+    const orderedSections = sortSections(sections);
+    if (orderedSections.some((section, index) => section !== sections[index])) {
+      throw new TypeError(
+        'Quiz sections must already be in ascending position order.',
+      );
+    }
+
+    const versions: QuizVersion[] = [];
+    const versionIds = new Set<string>();
+    const versionNumbers = new Set<number>();
+    let previousPublishedAt = createdAt.getTime();
+    for (const [index, versionValue] of record.publishedVersions.entries()) {
+      const version = QuizVersion.fromPrimitives(versionValue);
+      if (
+        version.reference.quizId.value !== id.value ||
+        version.snapshot.quizId !== id.value
+      ) {
+        throw new TypeError(
+          `Published version ${index + 1} belongs to a different Quiz.`,
+        );
+      }
+      const versionId = version.reference.id.value;
+      const versionNumber = version.reference.versionNumber.value;
+      if (versionIds.has(versionId) || versionNumbers.has(versionNumber)) {
+        throw new TypeError(
+          'Published version identities and numbers must be unique.',
+        );
+      }
+      if (versionNumber !== index + 1) {
+        throw new TypeError(
+          'Published version numbers must be sequential starting at 1.',
+        );
+      }
+      const publishedAt = Date.parse(version.publishedAt);
+      if (
+        publishedAt < previousPublishedAt ||
+        publishedAt > updatedAt.getTime()
+      ) {
+        throw new TypeError(
+          'Published version timestamps must be chronological and within the Quiz lifetime.',
+        );
+      }
+      previousPublishedAt = publishedAt;
+      versionIds.add(versionId);
+      versionNumbers.add(versionNumber);
+      versions.push(version);
+    }
+
+    const hasOpenDraftRevision = record.hasOpenDraftRevision;
+    if (
+      status === QuizStatus.DRAFT &&
+      (versions.length !== 0 || !hasOpenDraftRevision)
+    ) {
+      throw new TypeError(
+        'A DRAFT Quiz must have no published versions and an open initial revision.',
+      );
+    }
+    if (status === QuizStatus.PUBLISHED && versions.length === 0) {
+      throw new TypeError(
+        'A PUBLISHED Quiz must have at least one published version.',
+      );
+    }
+    if (
+      status === QuizStatus.ARCHIVED &&
+      (versions.length === 0 || hasOpenDraftRevision)
+    ) {
+      throw new TypeError(
+        'An ARCHIVED Quiz must have published history and no open draft revision.',
+      );
+    }
+
+    const clock =
+      optionRecord.clock === undefined
+        ? () => new Date()
+        : (optionRecord.clock as () => Date);
+    const quiz = new Quiz(id, metadata, createdAt, clock);
+    quiz.#status = status as QuizStatus;
+    quiz.#sections = Object.freeze(sections);
+    quiz.#createdAt = cloneDate(createdAt);
+    quiz.#updatedAt = cloneDate(updatedAt);
+    quiz.#hasOpenDraftRevision = hasOpenDraftRevision;
+    quiz.#publishedVersions = Object.freeze(versions);
+    return quiz;
+  }
+
+  /** Returns false for every malformed or historically inconsistent snapshot. */
+  static isValidPrimitives(value: unknown): value is QuizStateSnapshot {
+    try {
+      Quiz.fromPrimitives(value);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -906,6 +1152,67 @@ export class Quiz {
 
     return candidate;
   }
+}
+
+function requireExactRecord(
+  value: unknown,
+  expectedKeys: readonly string[],
+  path: string,
+): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError(`${path} must be a non-null plain object.`);
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError(`${path} must be a plain object.`);
+  }
+  const keys = Reflect.ownKeys(value);
+  if (
+    keys.length !== expectedKeys.length ||
+    keys.some(
+      (key) => typeof key !== 'string' || !expectedKeys.includes(key),
+    ) ||
+    expectedKeys.some((key) => !Object.hasOwn(value, key))
+  ) {
+    throw new TypeError(
+      `${path} must contain exactly: ${expectedKeys.join(', ')}.`,
+    );
+  }
+  return value as Record<string, unknown>;
+}
+
+function requireString(value: unknown, path: string): string {
+  if (typeof value !== 'string')
+    throw new TypeError(`${path} must be a string.`);
+  return value;
+}
+
+function requireNumber(value: unknown, path: string): number {
+  if (typeof value !== 'number')
+    throw new TypeError(`${path} must be a number.`);
+  return value;
+}
+
+function requireDate(value: unknown, path: string): Date {
+  if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
+    throw new TypeError(`${path} must be a valid Date instance.`);
+  }
+  return cloneDate(value);
+}
+
+function awaitlessQuestionReference(value: Record<string, unknown>) {
+  // QuestionVersionReference is intentionally reconstructed through its domain factory.
+  return QuestionVersionReference.create({
+    id: requireString(value.id, 'QuestionVersion reference id'),
+    questionId: requireString(
+      value.questionId,
+      'QuestionVersion reference questionId',
+    ),
+    versionNumber: requireNumber(
+      value.versionNumber,
+      'QuestionVersion reference versionNumber',
+    ),
+  });
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
